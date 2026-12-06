@@ -5,8 +5,14 @@ Every transform is idempotent (safe to run twice on the same file) and leaves a
 """
 
 import base64
+import contextlib
+import math
+import os
 import re
+import stat
+import threading
 
+import locks
 import u1
 
 MARK = "; u1control:"
@@ -18,7 +24,7 @@ PURIFIER_RE = re.compile(r"^\s*SET_PURIFIER_MODE\b", re.I)
 CHAMBER_WAIT_RE = re.compile(r"^\s*WAIT_CHAMBER_TEMP\b", re.I)
 BED_WAIT_RE = re.compile(r"^\s*M190\b", re.I)
 MESH_RE = re.compile(r"^\s*BED_MESH_CALIBRATE\b(.*)$", re.I)
-PROBING_RE = re.compile(r"^\s*(G28\b[^;]*\bZ|DETECT_BED_PLATE\b|BED_MESH_CALIBRATE\b)", re.I)
+PROBING_RE = re.compile(r"^\s*(G28\b[^;]*\bZ|G28\s*(;.*)?$|DETECT_BED_PLATE\b|BED_MESH_CALIBRATE\b)", re.I)   # bare G28 homes Z too
 WHOLE_MESH = "BED_MESH_CALIBRATE PROBE_COUNT=11,11"   # Snapmaker Orca's U1 line
 CHAMBER_WAIT = "WAIT_CHAMBER_TEMP TIMEOUT=180"
 
@@ -31,8 +37,19 @@ def read(path):
 
 
 def write(path, lines, newline):
-    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-        f.write(newline.join(lines))
+    """Write beside the file, then swap it in: a failure halfway never leaves a cut-off G-code behind. The temp
+    name is this process's and thread's own (two windows may work on the same file); the file keeps its mode."""
+    tmp = "%s.u1control.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
+    try:
+        with open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+            f.write(newline.join(lines))
+        with contextlib.suppress(OSError):   # a new file keeps the usual mode
+            os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))
+        locks.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
 
 
 def settings(lines):
@@ -67,7 +84,7 @@ def used_tools(lines):
     """Filament indices the print uses, in first-use order."""
     seen = []
     for line in lines:
-        m = TOOL_RE.match(line)
+        m = line[:1] in "T \t" and TOOL_RE.match(line)   # the prefix test skips the millions of moves cheaply
         if m:
             t = int(m.group(1))
             if t not in seen and t < u1.MAX_FILAMENTS:
@@ -75,14 +92,28 @@ def used_tools(lines):
     return seen
 
 
+def sliced_nozzles(cfg):
+    """[nozzle type per filament] the slice was made for ('standard', 'high_flow', '' unknown): each filament's
+    extruder (filament_map, 1-based; the filament's own index when absent) and that extruder's nozzle_volume_type."""
+    kinds = [u1.norm_nozzle(v) for v in split_list(cfg.get("nozzle_volume_type"), numeric=True)]
+    fmap = split_list(cfg.get("filament_map"), numeric=True)
+    out = []
+    for i in range(u1.MAX_FILAMENTS):
+        e = u1._at(fmap, i)
+        e = int(e) - 1 if str(e or "").isdigit() and 1 <= int(e) <= u1.TOOLHEADS else i
+        out.append(u1._at(kinds, e, ""))
+    return out
+
+
 def filaments(lines, cfg):
-    """[{index, type, colour, softening, weight}] for the filaments the print uses."""
+    """[{index, type, colour, softening, weight, name, nozzle}] for the filaments the print uses."""
     types = split_list(cfg.get("filament_type"))
     colours = split_list(cfg.get("filament_colour"))
     soft = split_list(cfg.get("temperature_vitrification"), numeric=True)
     weights = split_list(cfg.get("filament used [g]") or cfg.get("filament_used_g"), numeric=True)
     names = split_list(cfg.get("filament_settings_id"))
     used = used_tools(lines) or list(range(min(len(types), u1.TOOLHEADS) or 1))
+    nozzles = sliced_nozzles(cfg)
     out = []
     for i in used:
         out.append({
@@ -92,15 +123,18 @@ def filaments(lines, cfg):
             "softening": _num(u1._at(soft, i)),
             "weight": _num(u1._at(weights, i)),
             "name": u1._at(names, i, ""),
+            "nozzle": u1._at(nozzles, i, ""),
         })
     return out
 
 
 def _num(value):
+    """A weight or temperature from the slicer's settings: a finite number >= 0, else None."""
     try:
-        return float(value)
+        v = float(value)
     except (TypeError, ValueError):
         return None
+    return v if math.isfinite(v) and v >= 0 else None
 
 
 def thumbnail(lines):
@@ -113,17 +147,19 @@ def thumbnail(lines):
             continue
         if cur is not None:
             if re.match(r"^;\s*thumbnail(?:_PNG)? end", line):
-                if area > best_area:
+                if area > best_area and _valid_base64("".join(cur)):   # an empty or broken one never hides another
                     best, best_area = "".join(cur), area
                 cur = None
             else:
                 cur.append(line.lstrip("; ").strip())
-    if best:
-        try:
-            base64.b64decode(best, validate=True)
-        except ValueError:
-            return None
     return best
+
+
+def _valid_base64(text):
+    try:
+        return bool(text) and bool(base64.b64decode(text, validate=True))
+    except ValueError:
+        return False
 
 
 def summary(lines, cfg):
@@ -138,6 +174,11 @@ def summary(lines, cfg):
 
 
 # --------------------------------------------------------------------- transforms
+
+def _head_end(lines):
+    """The index of the first layer line (len(lines) without one): the start G-code is before it."""
+    return next((i for i, l in enumerate(lines) if l[:1] != "G" and LAYER_RE.match(l)), len(lines))
+
 
 def _start_index(lines):
     for i, line in enumerate(lines):
@@ -156,9 +197,11 @@ def ensure_purifier(lines, mode, fans=None):
     profile has one in its start G-code) is replaced by ours, with a '; u1control: purifier <mode> (was: ...)'
     marker; without one ours goes after PRINT_START. Re-running first restores what the marker recorded.
     fans: {"exhaust_fan"/"inner_fan": percent} sets the mode's fan speed (u1.purifier_command)."""
+    marker = MARK + " purifier"
     out, ours_next, was = [], False, None
-    for line in lines:   # undo an earlier run so the result only depends on the original file and mode
-        if line.startswith(MARK + " purifier"):
+    for line in (lines if any(l.startswith(marker) for l in lines[:_head_end(lines)]) else ()):
+        # undo an earlier run (its marker is in the start G-code) so the result only depends on the file and mode
+        if line.startswith(marker):
             m = WAS_RE.search(line)
             ours_next, was = True, m.group(1) if m else None
             continue
@@ -169,6 +212,7 @@ def ensure_purifier(lines, mode, fans=None):
                     out.append(was)
                 continue
         out.append(line)
+    out = out or lines
     if mode == "off" or mode not in u1.PURIFIER:
         return out
     cmd = u1.purifier_command(mode, fans)
@@ -185,8 +229,8 @@ def ensure_purifier(lines, mode, fans=None):
 def ensure_chamber_wait(lines):
     if any(CHAMBER_WAIT_RE.match(l) for l in lines):
         return lines
-    for i, line in enumerate(lines):
-        if BED_WAIT_RE.match(line):
+    for i in range(_head_end(lines)):   # the start G-code's bed wait, never one in the print or the end G-code
+        if BED_WAIT_RE.match(lines[i]):
             return lines[:i + 1] + [MARK + " chamber wait", CHAMBER_WAIT] + lines[i + 1:]
     return lines
 
@@ -195,15 +239,14 @@ def whole_bed_mesh(lines):
     """Replace adaptive mesh lines with Snapmaker Orca's whole-bed 11x11 probe, keeping Z_OFFSET.
     The U1 saves every probed mesh as 'default', so a small adaptive patch would be reused by
     the next print that skips leveling."""
-    out = []
-    for line in lines:
-        m = MESH_RE.match(line)
-        if m and "mesh_min" in m.group(1).lower():
+    out = lines
+    for i in reversed([i for i, l in enumerate(lines) if l[:1] in "Bb \t" and MESH_RE.match(l)]):
+        m = MESH_RE.match(lines[i])
+        if "mesh_min" in m.group(1).lower():
             z = re.search(r"\bZ_OFFSET=(-?[\d.]+)", m.group(1), re.I)
-            out.append(MARK + " whole-bed mesh (was: %s)" % line.strip())
-            out.append(WHOLE_MESH + (" Z_OFFSET=%s" % z.group(1) if z else ""))
-        else:
-            out.append(line)
+            out = out if out is not lines else list(lines)
+            out[i:i + 1] = [MARK + " whole-bed mesh (was: %s)" % lines[i].strip(),
+                            WHOLE_MESH + (" Z_OFFSET=%s" % z.group(1) if z else "")]
     return out
 
 
@@ -213,8 +256,12 @@ TOOL_CHANGE_RE = re.compile(r"^;\s*Change Tool\d+\s*->")
 LIFT_RE = re.compile(r"^G1 Z([\d.]+) F600\s*$")
 
 
-def _print_facts(lines):
-    """(print_sequence is 'by object', max_print_height or None) from the '; key = value' comments anywhere in the file."""
+def _print_facts(lines, cfg=None):
+    """(print_sequence is 'by object', max_print_height or None) from the '; key = value' comments anywhere in the file.
+    A print by layer per cfg (settings(lines): the config block, last in the file) needs no height and no second read
+    of a file with millions of lines."""
+    if cfg and cfg.get("print_sequence") not in (None, "by object", "by_object"):
+        return False, None
     by_object, max_height = False, None
     for line in lines:
         m = SEQUENCE_RE.match(line)
@@ -226,12 +273,12 @@ def _print_facts(lines):
     return by_object, max_height
 
 
-def by_object_toolchange_lift(lines):
+def by_object_toolchange_lift(lines, cfg=None):
     """Snapmaker Orca fix #958 (head crashes in print-by-object): upstream 2.5's U1 change-filament
     G-code lifts *relatively* by an absolute target. Rewrite those lifts as absolute moves, and use
     max_print_height when the profile fell back to the 1.5 mm hop. Only the G91 / G1 Z.. F600 / G90
     triple that directly follows a tool-change comment block (before the next T command) is touched."""
-    by_object, max_height = _print_facts(lines)
+    by_object, max_height = _print_facts(lines, cfg)
     if not by_object:
         return lines
     out, i, n, in_block = [], 0, len(lines), False
@@ -244,7 +291,12 @@ def by_object_toolchange_lift(lines):
             in_block = False   # next tool change, or any other command: the block is over
         if in_block and text == "G91" and i + 2 < n and lines[i + 2].strip() == "G90" and LIFT_RE.match(lines[i + 1].strip()):
             z = float(LIFT_RE.match(lines[i + 1].strip()).group(1))
-            if z <= 1.5 and max_height:
+            if z <= 1.5:
+                if not max_height:   # the 1.5 mm hop with no height to lift to: as absolute Z it would dive into the print
+                    out.append(line)
+                    i += 1
+                    in_block = False
+                    continue
                 z = max_height
             out += [MARK + " absolute tool-change lift (Snapmaker Orca #958)", "G90", "G1 Z%g F600" % z]
             i += 3
@@ -257,45 +309,60 @@ def by_object_toolchange_lift(lines):
     return out
 
 
-def real_total_layers(lines):
+def real_total_layers(lines, cfg=None):
     """Snapmaker Orca writes the real layer count into SET_PRINT_STATS_INFO TOTAL_LAYER=;
     upstream writes a pre-export estimate, so the touchscreen's layer counter can overshoot.
     Print-by-object restarts the layer count per object, so it is left alone there."""
-    if _print_facts(lines)[0]:
+    if _print_facts(lines, cfg)[0]:
         return lines
-    count = sum(1 for l in lines if LAYER_RE.match(l))
+    count = sum(1 for l in lines if l[:1] != "G" and LAYER_RE.match(l))
     if not count:
         return lines
     rx = re.compile(r"^(\s*SET_PRINT_STATS_INFO\b.*\bTOTAL_LAYER=)(\d+)", re.I)
-    return [rx.sub(lambda m: m.group(1) + str(count), l) for l in lines]
+    return [rx.sub(lambda m: m.group(1) + str(count), l) if "=" in l else l for l in lines]
 
 
 def fan_off_while_probing(lines):
     """Part fan off before Z homing / plate detect / mesh (as Snapmaker Orca's start G-code)."""
-    out, start = [], _start_index(lines)
-    for i, line in enumerate(lines):
-        if start is not None and i > start and PROBING_RE.match(line):
-            prev = out[-1].strip().upper() if out else ""
-            if not prev.startswith("M107"):
-                out.append("M107 " + MARK + " fan off while probing")
-        out.append(line)
+    start = _start_index(lines)
+    if start is None:
+        return lines
+    out = lines
+    for i in reversed([i for i, l in enumerate(lines[start + 1:], start + 1)   # the prefix test skips the moves
+                       if (l[:1] in "DdBb \t" or l[:3] in ("G28", "g28")) and PROBING_RE.match(l)]):
+        if not lines[i - 1].strip().upper().startswith("M107"):
+            out = out if out is not lines else list(lines)
+            out.insert(i, "M107 " + MARK + " fan off while probing")
     return out
 
 
 def recolour_metadata(lines, mapping, heads):
     """Rewrite '; filament_colour = ...' so the printer's file list shows the assigned heads' colours."""
-    out = []
-    for line in lines:
-        m = SETTING_RE.match(line)
+    out = list(lines)
+    for i in [i for i, l in enumerate(lines) if "filament_colour" in l]:
+        m = SETTING_RE.match(lines[i])
         if m and m.group(1) == "filament_colour":
             colours = split_list(m.group(2))
             for fi, t in mapping.items():
                 c = heads[t].get("colour") if 0 <= t < len(heads) and heads[t].get("loaded") else None
                 if c and fi < len(colours):
                     colours[fi] = c
-            line = "; filament_colour = " + ";".join(colours)
-        out.append(line)
+            out[i] = "; filament_colour = " + ";".join(colours)
     return out
+
+
+def stored_pressure_advance(lines, values):
+    """values {head: PA}: SET_PRESSURE_ADVANCE for those heads right after PRINT_START, so the start sequence
+    (flow calibration included) can't overwrite it. Unchanged without a PRINT_START line."""
+    tag = "  " + MARK + " spool pressure advance"
+    if any(l.endswith(tag) for l in lines):   # an earlier run's lines go first: the result depends on values only
+        lines = [l for l in lines if not l.endswith(tag)]
+    at = _start_index(lines)
+    if at is None or not values:
+        return lines
+    added = [u1.pa_command(t, v) + tag
+             for t, v in sorted(values.items())]
+    return lines[:at + 1] + added + lines[at + 1:]
 
 
 def tag_slicer(lines, version):
@@ -321,9 +388,9 @@ def process(lines, cfg, options, mapping=None, heads=None, version="0"):
     if options.get("whole_bed_mesh", True):
         lines = whole_bed_mesh(lines)
     if options.get("by_object_lift_fix", True):
-        lines = by_object_toolchange_lift(lines)
+        lines = by_object_toolchange_lift(lines, cfg)
     if options.get("real_total_layers", True):
-        lines = real_total_layers(lines)
+        lines = real_total_layers(lines, cfg)
     if options.get("fan_off_probing", True):
         lines = fan_off_while_probing(lines)
     if mapping and heads and options.get("recolour_metadata", True):

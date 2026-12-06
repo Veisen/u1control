@@ -4,12 +4,19 @@ Command names and fields come from Snapmaker's open U1 Klipper source
 (klippy/extras/print_task_config.py, purifier.py, filament_detect.py).
 """
 
+import json
+import math
 import re
+
+from filmatch import DELTA_E_NEAR, colour_distance, delta_e, norm_colour  # noqa: F401  (shared with Spooler and Kobra Control)
+from filmatch import material_base as material_family  # noqa: F401
 from i18n import tr
 
 TOOLHEADS = 4         # PHYSICAL_EXTRUDER_NUM
 MAX_FILAMENTS = 32    # LOGICAL_EXTRUDER_NUM
 EXTRUDERS = ("extruder", "extruder1", "extruder2", "extruder3")
+HOTEND_MAX = 320      # °C: highest heater target u1control sends (the page, the Device tab)
+BED_MAX = 110
 
 # (key, SET_PRINT_PREFERENCES param, label, print_task_config field, basic)
 # Basic = the three Snapmaker Orca always sends; the others only when the printer reports them.
@@ -61,6 +68,16 @@ TASK_FIELDS = ("filament_vendor", "filament_type", "filament_sub_type", "filamen
                "extruder_map_table", "extruders_used", "reprint_info", "filament_spool_id",
                "filament_entangle_sen", "flow_calib_extruders") + tuple(p[3] for p in PREFERENCES)
 
+# Stepper drivers as the U1's printer.cfg names them: TMC2240 on X and Y (they also read their own temperature),
+# TMC2209 on Z and in each toolhead.
+DRIVERS = (("X", "tmc2240 stepper_x"), ("Y", "tmc2240 stepper_y"), ("Z", "tmc2209 stepper_z"),
+           *(("T%d" % (i + 1), "tmc2209 " + name) for i, name in enumerate(EXTRUDERS)))
+
+# multiACE's `ace` status object, the fields its ENGINE_API (api_version 1) calls stable. Not the spool tables.
+ACE_FIELDS = ("api_version", "mode", "head_source", "head_feeder", "head_ace", "ace_heads", "swap_in_progress", "aces")
+ACE_API = 1
+ACE_DRY_PROBE = "ACE_DRY"   # the printer's command list has it with multiACE installed
+
 STATUS_OBJECTS = {
     "webhooks": None,
     "print_stats": None,
@@ -75,22 +92,16 @@ STATUS_OBJECTS = {
     "purifier": None,
     "defect_detection": None,
     "led cavity_led": ["color_data"],
-    "temperature_sensor cavity": ["temperature"],
     "fan": ["speed"],
-    "fan_generic cavity_fan": ["speed"],
-    "fan_generic exhaust_fan": ["speed"],
-    "fan_generic circulation_fan": ["speed"],
-    "tmc2240 stepper_x": ["temperature"],
-    "tmc2240 stepper_y": ["temperature"],
-    "tmc2209 stepper_z": ["drv_status"],
-    "tmc2209 extruder": ["drv_status"],
-    "tmc2209 extruder1": ["drv_status"],
-    "tmc2209 extruder2": ["drv_status"],
-    "tmc2209 extruder3": ["drv_status"],
+    "fan_generic cavity_fan": ["speed"],        # M106 P2: the aux_cool_fan of [fan] (U1 printer.cfg)
+    "temperature_sensor cavity": ["temperature"],
+    **{obj: ["temperature", "drv_status"] for _, obj in DRIVERS},
     "filament_detect": ["info", "state"],   # RFID: Snapmaker, OpenRFID, OpenSpool, external readers
     "filament_feed left": None,   # keyed extruderN: channel_state, filament_detected, ...
     "filament_feed right": None,
-    **{name: ["temperature", "target", "state"] for name in EXTRUDERS},
+    # nozzle_volume_type: standard | high_flow (firmware 1.6.0+, absent before); pressure_advance: Klipper's own
+    **{name: ["temperature", "target", "state", "nozzle_volume_type", "pressure_advance"] for name in EXTRUDERS},
+    "ace": list(ACE_FIELDS),   # multiACE (decay71/multiACE, docs/ENGINE_API.md); absent without it
 }
 
 # Top-cover purifier commands as Snapmaker's U1 start G-code emits them.
@@ -112,27 +123,23 @@ def _at(values, i, default=None):
     return values[i] if isinstance(values, (list, tuple)) and 0 <= i < len(values) else default
 
 
-def norm_colour(value):
-    """'#ff0000', 'FF0000FF', 'ff0000' -> '#FF0000'; anything else -> None."""
-    m = re.fullmatch(r"#?([0-9a-fA-F]{6})([0-9a-fA-F]{2})?", str(value or "").strip())
-    return "#" + m.group(1).upper() if m else None
+def _not_none(value):
+    """The firmware's text, "" for its NONE (an empty slot)."""
+    text = str(value or "")
+    return "" if text.strip().upper() == "NONE" else text
 
 
-def colour_distance(a, b):
-    """Weighted RGB distance ('redmean'); unknown colours are far apart."""
-    a, b = norm_colour(a), norm_colour(b)
-    if not a or not b:
-        return 765.0
-    r1, g1, b1 = (int(a[i:i + 2], 16) for i in (1, 3, 5))
-    r2, g2, b2 = (int(b[i:i + 2], 16) for i in (1, 3, 5))
-    rm = (r1 + r2) / 2
-    return ((2 + rm / 256) * (r1 - r2) ** 2 + 4 * (g1 - g2) ** 2 + (2 + (255 - rm) / 256) * (b1 - b2) ** 2) ** 0.5
-
-
-def material_family(ftype):
-    """'PLA-CF' / 'PLA Matte' / 'PLA+' -> 'PLA'."""
-    m = re.match(r"[A-Za-z]+", (ftype or "").strip())
-    return m.group(0).upper() if m else ""
+def head_change(before, after):
+    """What changed on a toolhead, for the user: "PLA → PETG", "#FF0000 → #00FF00", "Elegoo → Sunlu", "PLA → empty",
+    "the spool" (another spool of the same kind); "" when nothing did."""
+    def shown(head):
+        return (head.get("type") or "?") if head.get("loaded") else tr("empty")
+    if bool(before.get("loaded")) != bool(after.get("loaded")) or before.get("type") != after.get("type"):
+        return "%s → %s" % (shown(before), shown(after))
+    for key in ("colour", "vendor"):
+        if before.get(key) != after.get(key):
+            return "%s → %s" % (before.get(key) or "?", after.get(key) or "?")
+    return tr("the spool") if before.get("official") != after.get("official") else ""
 
 
 def describe_toolheads(task):
@@ -141,19 +148,31 @@ def describe_toolheads(task):
         ftype = str(_at(task.get("filament_type"), t, "") or "")
         none = ftype.upper() in ("", "NONE")
         exist = _at(task.get("filament_exist"), t)
-        multi = _at(task.get("filament_color_multi"), t) or {}  # {nums, alpha, colors, mode}
-        multi = multi.get("colors") if isinstance(multi, dict) else multi
         heads.append({
             "index": t,
             "type": "" if none else ftype,
-            "vendor": str(_at(task.get("filament_vendor"), t, "") or "").replace("NONE", ""),
-            "sub_type": str(_at(task.get("filament_sub_type"), t, "") or "").replace("NONE", ""),
+            "vendor": _not_none(_at(task.get("filament_vendor"), t, "")),
+            "sub_type": _not_none(_at(task.get("filament_sub_type"), t, "")),
             "colour": norm_colour(_at(task.get("filament_color_rgba"), t)),
-            "colours": [c for c in (norm_colour(x) for x in multi) if c] if isinstance(multi, list) else [],
+            "colours": multi_colours(_at(task.get("filament_color_multi"), t)),
             "official": bool(_at(task.get("filament_official"), t, False)),
+            # loaded: a named filament, the only kind a preset or a mapping can be matched to. unnamed: filament in the
+            # head that nobody has named (no tag, never set up on the screen): its record says NONE, but it is not empty.
             "loaded": (bool(exist) if exist is not None else True) and not none,
+            "unnamed": bool(exist) and none,
         })
     return heads
+
+
+def multi_colours(multi):
+    """Every colour of a spool from its filament_color_multi record {nums, alpha, mode, colors: [RRGGBB, ...]}: the
+    first `nums` listed colours (the firmware's own count, never more than it lists). `mode` is not documented, so the
+    colours are drawn as segments, as OrcaSlicer's own U1 sync does."""
+    if not isinstance(multi, dict) or not isinstance(multi.get("colors"), list):
+        return []
+    colours = [c for c in (norm_colour(x) for x in multi["colors"]) if c]
+    nums = multi.get("nums")
+    return colours[:nums] if isinstance(nums, int) and not isinstance(nums, bool) and nums > 0 else colours
 
 
 def _hex_rgb(value):
@@ -223,7 +242,8 @@ def printer_tuning(task, detection=None):
     """The non-toggle print settings the printer reports: sensitivity levels and the flow-calibration heads."""
     found = {}
     for _, _, _, section, key in DETECTION:
-        level = ((detection or {}).get(section) or {}).get("sensitivity")
+        part = detection.get(section) if isinstance(detection, dict) else None
+        level = part.get("sensitivity") if isinstance(part, dict) else None
         if level in DETECTION_LEVELS:
             found[key] = level
     if task.get("filament_entangle_sen") in TANGLE_LEVELS:
@@ -275,13 +295,19 @@ def clean_prefs(prefs, commands=False):
         if value is None or (commands is not False and not supports(key, commands)):
             continue
         if key in PREF_KEYS or key in DETECTION_KEYS:
+            if isinstance(value, str):   # "false" is not true
+                value = {"true": True, "1": True, "on": True, "yes": True,
+                         "false": False, "0": False, "off": False, "no": False}.get(value.strip().lower())
+                if value is None:
+                    continue
             out[key] = bool(value)
         elif key in LEVELS and str(value).lower() in LEVELS[key]:
             out[key] = str(value).lower()
         elif key == "flow_calibrate_heads" and isinstance(value, (list, tuple)):
             heads = {h for h in value if isinstance(h, int) and not isinstance(h, bool) and 0 <= h < TOOLHEADS}
             out[key] = sorted(heads)
-        elif key in COVER_FANS and isinstance(value, (int, float)) and not isinstance(value, bool):
+        elif key in COVER_FANS and isinstance(value, (int, float)) and not isinstance(value, bool) \
+                and math.isfinite(value):
             out[key] = int(max(0, min(100, round(value))))
     return out
 
@@ -338,6 +364,29 @@ def cover_fan_command(fan, percent, mode=None):
     return "SET_PURIFIER FAN=%s SPEED=%.2f" % (fan, pct / 100)
 
 
+def fan_command(fan, percent):
+    """The part cooling fan (M106, T1's [fan]) or the aux cooling fan (fan_generic cavity_fan) at percent 0..100."""
+    if fan not in ("part", "aux"):
+        raise ValueError(tr("unknown fan %r") % (fan,))
+    if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not 0 <= percent <= 100:
+        raise ValueError(tr("%s out of range (0 to %d)") % ("%s %%" % (percent,), 100))
+    if fan == "part":
+        return "M106 S%d" % round(percent * 255 / 100)
+    return "SET_FAN_SPEED FAN=cavity_fan SPEED=%.2f" % (percent / 100)
+
+
+def driver_states(status):
+    """[{"name", "temp" (°C, TMC2240 only), "state": "ot" | "otpw" | "ok" | None}] for DRIVERS. u1-klipper tmc.py
+    get_status gives both None while the motor is off, and keeps only the set flags in drv_status."""
+    out = []
+    for name, obj in DRIVERS:
+        st = status.get(obj) or {}
+        drv = st.get("drv_status")
+        state = None if not isinstance(drv, dict) else "ot" if drv.get("ot") else "otpw" if drv.get("otpw") else "ok"
+        out.append({"name": name, "temp": st.get("temperature"), "state": state})
+    return out
+
+
 def purifier_command(mode, prefs=None):
     """The SET_PURIFIER_MODE line for mode, with the matching top-cover fan's speed from prefs when set."""
     cmd = PURIFIER[mode]
@@ -345,17 +394,6 @@ def purifier_command(mode, prefs=None):
     if pct is None:
         return cmd
     return re.sub(r"FAN_SPEED=[\d.]+", "FAN_SPEED=%.2f" % (max(0, min(100, pct)) / 100), cmd)
-
-
-def _tmc_state(obj):
-    ds = (obj or {}).get("drv_status")
-    if not isinstance(ds, dict):
-        return None
-    if ds.get("ot"):
-        return "OT"
-    if ds.get("otpw"):
-        return "OTPW"
-    return "OK"
 
 
 def summarize(status):
@@ -368,7 +406,9 @@ def summarize(status):
     temps = []
     for i, name in enumerate(EXTRUDERS):
         e = status.get(name) or {}
-        temps.append({"temp": e.get("temperature"), "target": e.get("target"), "active": name == active})
+        # "state" is the park detector: ACTIVATE = on the carriage, PARKED = in its dock (park_detector.py)
+        temps.append({"temp": e.get("temperature"), "target": e.get("target"), "active": name == active,
+                      "picked": e.get("state") == "ACTIVATE", "pa": _pa_value(e.get("pressure_advance"))})
     purifier = status.get("purifier") or {}
     return {
         "state": stats.get("state") or (status.get("webhooks") or {}).get("state", "unknown"),
@@ -384,36 +424,26 @@ def summarize(status):
         "bed": {"temp": (status.get("heater_bed") or {}).get("temperature"),
                 "target": (status.get("heater_bed") or {}).get("target")},
         "extruders": temps,
-        "heads": describe_toolheads(task),
+        "heads": [{**h, "nozzle": norm_nozzle((status.get(EXTRUDERS[h["index"]]) or {}).get("nozzle_volume_type"))}
+                  for h in describe_toolheads(task)],
         "options": printer_options(task, status.get("defect_detection")),
         "tuning": printer_tuning(task, status.get("defect_detection")),
         "light": bool(led[0][3]) if led and led[0] and len(led[0]) > 3 else None,
         "purifier": {"fitted": purifier.get("power_detected"), "mode": purifier.get("mode"),
                      "recirculating": exhaust_blocked(purifier.get("mode")),
-                     "temp": (status.get("temperature_sensor cavity") or {}).get("temperature"),
-                     "cavity_speed": (status.get("fan_generic cavity_fan") or {}).get("speed"),
-                     "exhaust_speed": ((status.get("fan_generic exhaust_fan") or {}).get("speed")
-                                       if (status.get("fan_generic exhaust_fan") or {}).get("speed") is not None
-                                       else (purifier.get("exhaust_fan") or {}).get("speed")),
-                     "inner_speed": ((status.get("fan_generic circulation_fan") or {}).get("speed")
-                                     if (status.get("fan_generic circulation_fan") or {}).get("speed") is not None
-                                     else (purifier.get("inner_fan") or {}).get("speed"))},
+                     "exhaust": (purifier.get("exhaust_fan") or {}).get("speed"),
+                     "inner": (purifier.get("inner_fan") or {}).get("speed")},
         "fan": (status.get("fan") or {}).get("speed"),
-        "drivers": {
-            "x": (status.get("tmc2240 stepper_x") or {}).get("temperature"),
-            "y": (status.get("tmc2240 stepper_y") or {}).get("temperature"),
-            "z": _tmc_state(status.get("tmc2209 stepper_z")),
-            "e0": _tmc_state(status.get("tmc2209 extruder")),
-            "e1": _tmc_state(status.get("tmc2209 extruder1")),
-            "e2": _tmc_state(status.get("tmc2209 extruder2")),
-            "e3": _tmc_state(status.get("tmc2209 extruder3")),
-        },
+        "aux_fan": (status.get("fan_generic cavity_fan") or {}).get("speed"),
+        "chamber": (status.get("temperature_sensor cavity") or {}).get("temperature"),
+        "drivers": driver_states(status),
         "feed": feed_states(status),
         "rfid": rfid_tags(status.get("filament_detect")),
         "machine_state": _main_state((status.get("machine_state_manager") or {}).get("main_state")),
         "power_loss": bool(sd.get("pl_env_valid")) and not is_busy(stats.get("state")),
         "reprint": task.get("reprint_info") if sd.get("pl_env_valid") else None,
         "exceptions": (status.get("exception_manager") or {}).get("exceptions") or [],
+        "ace": ace_view(status.get("ace")),
     }
 
 
@@ -463,6 +493,43 @@ def unload_command(head):
     return "AUTO_FEEDING EXTRUDER=%d UNLOAD=1" % int(head)
 
 
+BATCH_MACRO = "AUTO_FEEDING_BATCH"
+
+
+def unload_batch(heads):
+    """The screen's "unload several" (u1-klipper lava/fluidd.cfg AUTO_FEEDING_BATCH; seen in klippy.log as FEED_AUTO
+    ... ACTION=DOING STAGE=prepare|doing): START keeps the nozzle targets, each head is prepared (picked and heated,
+    the next head preheating with it: NEXT_EXTRUDER) then unloaded, and the call without ACTION ends the batch
+    (nozzles back to their targets while printing or paused, else off). Returns (start, [lines per head], end)."""
+    heads = [int(h) for h in heads]
+    steps = []
+    for k, head in enumerate(heads):
+        prepare = "%s ACTION=DOING STAGE=prepare EXTRUDER=%d UNLOAD=1" % (BATCH_MACRO, head)
+        if k + 1 < len(heads):
+            prepare += " NEXT_EXTRUDER=%d" % heads[k + 1]
+        steps.append([prepare, "%s ACTION=DOING STAGE=doing EXTRUDER=%d UNLOAD=1" % (BATCH_MACRO, head)])
+    return "%s ACTION=START" % BATCH_MACRO, steps, BATCH_MACRO
+
+
+def load_batch(heads):
+    """The screen's "load several" (klippy.log: FEED_AUTO ... ACTION=DOING EXTRUDER=0 NEXT_EXTRUDER=1 LOAD=1): as
+    unload_batch, but one step per head, no prepare/doing stages. Returns (start, [lines per head], end)."""
+    heads = [int(h) for h in heads]
+    steps = []
+    for k, head in enumerate(heads):
+        line = "%s ACTION=DOING EXTRUDER=%d LOAD=1" % (BATCH_MACRO, head)
+        if k + 1 < len(heads):
+            line += " NEXT_EXTRUDER=%d" % heads[k + 1]
+        steps.append([line])
+    return "%s ACTION=START" % BATCH_MACRO, steps, BATCH_MACRO
+
+
+def park_command(head):
+    """Put a picked-up toolhead back in its dock: PARK_<extruder name> (extruder.py registers PARK_EXTRUDER,
+    PARK_EXTRUDER1..3; it homes first if needed)."""
+    return "PARK_" + EXTRUDERS[int(head)].upper()
+
+
 def is_busy(state):
     return state in ("printing", "paused")
 
@@ -482,8 +549,8 @@ def detect_firmware(printer_info, ext_status=None):
 # --------------------------------------------------------------------- mapping
 
 def match_cost(f, h):
-    """Lower is a better filament -> toolhead fit: exact type, then family, then colour."""
-    s = colour_distance(f.get("colour"), h.get("colour"))
+    """Lower is a better filament -> toolhead fit: exact type, then family, then colour (delta_e)."""
+    s = delta_e(f.get("colour"), h.get("colour"))
     if (f.get("type") or "").upper() != (h.get("type") or "").upper():
         s += 1e6 if material_family(f.get("type")) == material_family(h.get("type")) else 1e7
     return s
@@ -518,36 +585,47 @@ def mapping_warnings(filaments, heads, mapping):
         f, h = by_index.get(fi), heads[t] if 0 <= t < len(heads) else None
         if f is None or h is None:
             continue
-        if not h["loaded"]:
+        if h.get("unnamed"):
+            out.append(tr("Filament %d → T%d: the filament there is not named") % (fi + 1, t + 1))
+        elif not h["loaded"]:
             out.append(tr("Filament %d → T%d: toolhead is empty") % (fi + 1, t + 1))
         elif material_family(f.get("type")) != material_family(h["type"]):
             out.append(tr("Filament %d (%s) → T%d loaded with %s") % (fi + 1, f.get("type"), t + 1, h["type"]))
+        if nozzle_differs(f, h):
+            out.append(tr("Filament %d was sliced for a %s nozzle; T%d has a %s nozzle")
+                       % (fi + 1, nozzle_name(f["nozzle"]), t + 1, nozzle_name(h["nozzle"])))
     return out
 
 
 def warning_ids(filaments, heads, mapping):
     """Stable ids of a mapping's warnings, the ones the print setup must have acknowledged before sending:
-    "empty:<filament>:<toolhead>" and "material:<filament>:<toolhead>" (0-based). The page builds the same ids
-    from what it shows; a mismatch (another mapping, toolheads refreshed meanwhile) means nothing is sent."""
+    "empty:<filament>:<toolhead>", "unnamed:<filament>:<toolhead>", "material:<filament>:<toolhead>" and
+    "nozzle:<filament>:<toolhead>" (0-based).
+    The page builds the same ids from what it shows; a mismatch (another mapping, toolheads refreshed meanwhile) means nothing is sent."""
     out = []
     by_index = {f["index"]: f for f in filaments}
     for fi, t in sorted(mapping.items()):
         f, h = by_index.get(fi), heads[t] if 0 <= t < len(heads) else None
         if f is None or h is None:
             continue
-        if not h["loaded"]:
+        if h.get("unnamed"):
+            out.append("unnamed:%d:%d" % (fi, t))
+        elif not h["loaded"]:
             out.append("empty:%d:%d" % (fi, t))
         elif material_family(f.get("type")) != material_family(h["type"]):
             out.append("material:%d:%d" % (fi, t))
+        if nozzle_differs(f, h):
+            out.append("nozzle:%d:%d" % (fi, t))
     return out
 
 
 def preprint_script(mapping, prefs, commands=False):
     """Commands Snapmaker Orca sends before a print starts (refused by firmware mid-print). commands: see
-    clean_prefs."""
+    clean_prefs. An empty mapping (multiACE routes the filaments) sends the print options only."""
     lines = ["SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=%d MAP_EXTRUDER=%d" % (f, t) for f, t in sorted(mapping.items())]
     used = sorted(set(mapping.values()))
-    lines.append("SET_PRINT_USED_EXTRUDERS EXTRUDERS=" + ",".join(map(str, used)))
+    if used:
+        lines.append("SET_PRINT_USED_EXTRUDERS EXTRUDERS=" + ",".join(map(str, used)))
     lines += preference_commands(clean_prefs(prefs, commands), used)   # a key not offered: the printer keeps its setting
     return "\n".join(lines)
 
@@ -596,3 +674,199 @@ def purifier_mode(filaments):
         if s <= WEAK_COOL_MAX:
             mode = "weak"
     return mode
+
+
+# --------------------------------------------------------------------- nozzles and pressure advance
+
+NOZZLE_NAMES = {"standard": "Standard", "high_flow": "High Flow"}
+
+
+def norm_nozzle(value):
+    """'High Flow' (OrcaSlicer), 'high_flow' (the U1) -> 'high_flow'; '' when unknown (older firmware says nothing)."""
+    return "_".join(str(value or "").strip().lower().split())
+
+
+def nozzle_name(kind):
+    return tr(NOZZLE_NAMES[kind]) if kind in NOZZLE_NAMES else kind
+
+
+def nozzle_differs(f, h):
+    """The filament was sliced for another nozzle type than the head has; unknown on either side never warns."""
+    return bool(f.get("nozzle") and h.get("nozzle") and f["nozzle"] != h["nozzle"])
+
+
+def time_left(view):
+    """Seconds left of the print in view, or None. With the slicer's estimate (file metadata estimated_time):
+    its share still to print, as the slicer's own remaining-time count says it. Progress is the slicer's M73 P when
+    the G-code has it (OrcaSlicer writes it), else the file position. Without an estimate: time spent per progress,
+    which the start sequence (heating, calibration, purge) inflates early in a print."""
+    p, est, spent = view.get("progress"), view.get("estimated_time"), view.get("print_duration")
+    if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0 <= p < 1:
+        return None
+    if not isinstance(est, bool) and isinstance(est, (int, float)) and est > 0:
+        return est * (1 - p)
+    if not isinstance(spent, bool) and isinstance(spent, (int, float)) and spent > 0 and p > 0.01:
+        return spent * (1 - p) / p
+    return None
+
+
+def _pa_value(value):
+    return round(float(value), 4) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def pa_key(diameter, nozzle):
+    """Key of a spool's pressure_advance_matrix (the SpoolLink PR #649 / multiACE schema): '0.4_standard'.
+    None when the diameter is unknown. A firmware that reports no nozzle type has standard nozzles only."""
+    try:
+        return "%g_%s" % (float(diameter), nozzle or "standard")
+    except (TypeError, ValueError):
+        return None
+
+
+def stored_pa(heads, diameters, spools):
+    """{head: pressure advance} stored on each head's bound spool for the nozzle it has now. spools: {head: spool
+    view with "pa"}; diameters: [mm per head] from the printer's config."""
+    out = {}
+    for t, sp in (spools or {}).items():
+        t = int(t)
+        key = pa_key(_at(diameters, t), (_at(heads, t) or {}).get("nozzle"))
+        value = ((sp or {}).get("pa") or {}).get(key) if key else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 2:
+            out[t] = round(float(value), 4)
+    return out
+
+
+def nozzle_diameters(settings):
+    """[mm per head] from configfile.settings (extruder, extruder1..3 nozzle_diameter); None where missing."""
+    settings = settings if isinstance(settings, dict) else {}
+    return [(settings.get(name) or {}).get("nozzle_diameter") for name in EXTRUDERS]
+
+
+def pa_command(head, value):
+    return "SET_PRESSURE_ADVANCE EXTRUDER=%s ADVANCE=%.4f" % (EXTRUDERS[int(head)], float(value))
+
+
+# --------------------------------------------------------------------- multiACE (read-only, dry on a click)
+
+def _rgb(value):
+    if isinstance(value, (list, tuple)) and len(value) == 3 and all(isinstance(c, int) for c in value):
+        return "#%02X%02X%02X" % tuple(max(0, min(255, c)) for c in value)
+    return norm_colour(value)
+
+
+def ace_view(ace):
+    """multiACE's ace object for the page and the print setup, or None when it is absent, off (mode "normal") or
+    speaks another api_version. units: one per place; heads: {"0".."3": [unit, slot] | None}."""
+    if not isinstance(ace, dict) or ace.get("api_version") != ACE_API or ace.get("mode") not in ("multi", "head"):
+        return None
+    units = []
+    for i, a in enumerate(ace.get("aces") or []):
+        if not isinstance(a, dict) or a.get("unit_present") is False:
+            continue
+        dryer = a.get("dryer_status") if isinstance(a.get("dryer_status"), dict) else {}
+        drying = str(dryer.get("status") or "").lower() not in ("", "stop", "free", "unknown")
+        slots = [{"material": str(sl.get("material") or ""), "status": str(sl.get("status") or ""),
+                  "brand": str(sl.get("brand") or ""),
+                  "colour": _rgb(sl.get("color")) if sl.get("material") or sl.get("color") not in ([0, 0, 0], None) else None}
+                 for sl in (a.get("slots") or []) if isinstance(sl, dict)]
+        units.append({"index": a.get("idx", i), "name": str(a.get("unit_name") or ""), "connected": bool(a.get("connected")),
+                      "temp": a.get("temp"), "humidity": a.get("humidity"), "slots": slots,
+                      "dryer": bool((a.get("caps") or {}).get("has_dryer", True)),
+                      "drying": {"temp": dryer.get("target_temp"), "left": dryer.get("remain_time")} if drying else None})
+    heads, sources = {}, ace.get("head_source") if isinstance(ace.get("head_source"), dict) else {}
+    for h in range(TOOLHEADS):
+        src = sources.get(str(h))
+        heads[str(h)] = [src.get("ace_index", src.get("ace")), src.get("slot")] if isinstance(src, dict) else None
+    feeders = ace.get("head_feeder") if isinstance(ace.get("head_feeder"), dict) else {}
+    head_ace_raw = ace.get("head_ace") if isinstance(ace.get("head_ace"), dict) else {}
+    head_ace = {str(h): int(head_ace_raw[str(h)]) for h in range(TOOLHEADS)
+                if isinstance(head_ace_raw.get(str(h)), int) and not isinstance(head_ace_raw.get(str(h)), bool)}
+    ace_heads = [int(h) for h in (ace.get("ace_heads") or []) if isinstance(h, int) and not isinstance(h, bool)]
+    for u in units:
+        uidx = u.get("index")
+        linked = []
+        for h in range(TOOLHEADS):
+            is_ace_head = (not feeders.get(str(h))) if feeders else (h in ace_heads)
+            if is_ace_head and head_ace.get(str(h)) == uidx:
+                linked.append(h)
+        u["toolheads"] = linked
+    return {"mode": ace["mode"], "swapping": bool(ace.get("swap_in_progress")), "units": units, "heads": heads,
+            "head_feeder": {str(h): bool(feeders.get(str(h))) for h in range(TOOLHEADS)} if feeders else {},
+            "head_ace": head_ace, "ace_heads": ace_heads}
+
+
+def multiace(view):
+    """True when multiACE routes the filaments: U1 Control then leaves the toolhead mapping and the file to it."""
+    return bool((view or {}).get("ace"))
+
+
+def ace_dry_command(unit, start):
+    """Start (with multiACE's own temperature and time for that unit) or stop one unit's dryer."""
+    return ("ACE_DRY ACE=%d" if start else "ACE_STOP_DRYING ACE=%d") % int(unit)
+
+
+MULTIACE_STATE_PATH = "/multiace/api/state"
+
+
+def fetch_multiace_state(client):
+    """Read mUlt1ACE+ /multiace/api/state (holds manual SET slot overrides); returns dict or None.
+    Tries nginx on port 80 first when Moonraker is configured on :7125."""
+    if client is None:
+        return None
+    bases = []
+    host = getattr(client, "hostname", "")
+    if host:
+        name = "[%s]" % host if ":" in host else host
+        bases.append("http://" + name)
+    for b in (getattr(client, "base", None), *((getattr(client, "candidates", None) or ()))):
+        if b and b not in bases:
+            bases.append(b)
+    for base in bases:
+        try:
+            data, headers = client.raw("GET", MULTIACE_STATE_PATH, timeout=2, base=base)
+        except Exception:
+            continue
+        if "json" not in str((headers or {}).get("Content-Type") or "").lower():
+            continue
+        try:
+            parsed = json.loads(data.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(parsed, dict) and "aces" in parsed:
+            return parsed
+    return None
+
+
+def merge_multiace_state(ace, state):
+    """Overlay mUlt1ACE+ /multiace/api/state slot overrides (material, brand, colour) onto ace_view()."""
+    if not isinstance(ace, dict) or not isinstance(state, dict):
+        return ace
+    by_idx = {}
+    for i, a in enumerate(state.get("aces") or []):
+        if isinstance(a, dict):
+            by_idx[a.get("idx", i)] = a
+    for u in ace.get("units") or []:
+        src = by_idx.get(u.get("index"))
+        if not src:
+            continue
+        if not u.get("name") and src.get("unit_name"):
+            u["name"] = str(src["unit_name"])
+        src_slots = src.get("slots") or []
+        slots = u.get("slots") or []
+        for s_idx, sl in enumerate(slots):
+            ov = next((s for s in src_slots if isinstance(s, dict) and s.get("idx", s.get("index")) == s_idx), None)
+            if not ov:
+                continue
+            mat = str(ov.get("material") or "").strip()
+            brand = str(ov.get("brand") or "").strip()
+            col = _rgb(ov.get("color")) or _rgb(ov.get("color_rgb"))
+            st = str(ov.get("status") or ov.get("state") or "").strip()
+            if mat and not sl.get("material"):
+                sl["material"] = mat
+            if brand and not sl.get("brand"):
+                sl["brand"] = brand
+            if col and not sl.get("colour"):
+                sl["colour"] = col
+            if st and not sl.get("status"):
+                sl["status"] = st
+    return ace

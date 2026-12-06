@@ -17,45 +17,96 @@ whether older firmware has it, and the commands below work on every U1 firmware 
 """
 
 import json
+import math
 import os
 import re
 import time
+import urllib.parse
 import zipfile
 
+import filmatch
 import gcode
 import u1
+from filmatch import GENERIC_IDS  # noqa: F401
 from i18n import tr
 from moonraker import UploadCancelled as Cancelled  # noqa: F401  (raised by run_job and send_job)
 
 UNSUPPORTED = -7010            # IPrinterAgent: "command not supported"
 HAS_SDCARD_NORMAL = 1          # DevStorage.h SdcardState
+# home_flag bit 16 = is_support_pa_calibration (DM parse_home_flag). DM parses home_flag after support_flow_calibration
+# in the same push and lets the bit win (DM:1216 over DM:3277), so without it the dialog's Flow calibration box hides.
+HAS_PA_CALIBRATION = 1 << 16
+# The Snapmaker U1's model_id in OrcaSlicer's profiles (resources/profiles/Snapmaker/machine/Snapmaker U1.json). It must
+# be the device's printer_type: the Print and Send dialogs compare it with the preset's model_id
+# (DevConfigUtil::is_printer_model_compatible), Sync from AMS and the sync badges need the two equal
+# (Plater::is_same_printer_for_connected_and_selected), and the Device tab names the model from it. OrcaSlicer 2.5.1
+# creates the device of a print_host preset with printer_type = the preset's printer_model, "Snapmaker U1"
+# (GUI_App::select_machine), which matches nothing: "Unknown", and the dialogs refuse it. Every push carries it
+# (DeviceManager.cpp parse_json reads print.printer_type), as the stock Moonraker agent sets obj->printer_type at each
+# filament fetch; the ssdp dev_type alone isn't enough, as 2.5.1 asks for discovery before the printer is connected.
+# The plugin API doesn't show a non-Bambu preset's model_id, so it is read from the Snapmaker profile OrcaSlicer loaded
+# (model_id()). OrcaSlicer main (2.6) renamed it "snapmaker-snapmaker-u1" (OrcaSlicer#18146); 2.5.x keeps "797581801".
+U1_MODEL_ID = "797581801"
+U1_MODEL_ID_26 = "797581801"
+U1_PROFILE = os.path.join("Snapmaker", "machine", "Snapmaker U1.json")
+_MODEL_ID = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+
+def profile_model_id(path):
+    """The model_id of a U1 machine profile file; "" when it can't be read or holds no usable id."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(256 * 1024 + 1)
+        data = json.loads(raw) if len(raw) <= 256 * 1024 else None
+    except (OSError, ValueError):
+        return ""
+    value = data.get("model_id") if isinstance(data, dict) else None
+    return value.strip() if isinstance(value, str) and _MODEL_ID.fullmatch(value.strip()) else ""
+
+
+def version_model_id(version):
+    """The U1's model_id by OrcaSlicer version ("2.6.0-dev" and later: the renamed one); "" when unreadable."""
+    m = re.match(r"\s*(\d+)\.(\d+)", str(version or ""))
+    if not m:
+        return ""
+    return U1_MODEL_ID_26 if (int(m[1]), int(m[2])) >= (2, 6) else U1_MODEL_ID
+
+
+def model_id(profile_dirs=(), version=""):
+    """The U1's model_id OrcaSlicer uses: from the first U1 machine profile found in profile_dirs (the loaded vendor
+    profiles in the data folder's system/, then the bundled ones in resources/profiles/), else by OrcaSlicer version,
+    else the 2.5 id."""
+    for folder in profile_dirs:
+        found = profile_model_id(os.path.join(folder, U1_PROFILE)) if folder else ""
+        if found:
+            return found
+    return version_model_id(version) or U1_MODEL_ID
 CHAMBER_LIGHT = "chamber_light"
+# The stock firmware's camera picture, renewed only for ~60 s after camera.start_monitor (u1control's own camera does the
+# same keepalive, service.py CAMERA_KEEPALIVE)
+STOCK_CAMERA = "/server/files/camera/monitor.jpg"
+MONITOR_EVERY = 50.0    # s between camera.start_monitor requests while the Device tab shows the camera
+MONITOR_WATCHED = 10.0  # s since the Device tab last asked for the camera URL that still count as "showing it"
+# Device tab speed level (DevDefs.h DevPrintingSpeedLevel: silent, standard, sport, ludicrous) -> M220 percent, as Bambu's
+SPEED_PERCENT = {1: 50, 2: 100, 3: 124, 4: 166}
 LIGHT_ON, LIGHT_OFF = "SET_LED LED=cavity_led WHITE=1 SYNC=0", "SET_LED LED=cavity_led WHITE=0 SYNC=0"
 
 # Material -> OrcaFilamentLibrary family (MRA map_filament_type_to_generic_id).
 FILAMENT_FAMILIES = {
     "PLA": "PLA", "PLA-CF": "PLA-CF", "PLA SILK": "PLA Silk", "PLA HIGH SPEED": "PLA High Speed",
-    "PLA MATTE": "PLA Matte", "ABS": "ABS", "ASA": "ASA", "PETG": "PETG", "PET": "PETG", "PCTG": "PCTG",
+    "PLA MATTE": "PLA Matte", "PLA-HS": "PLA High Speed", "PLA HS": "PLA High Speed", "PLA-SILK": "PLA Silk",
+    "ABS": "ABS", "ASA": "ASA", "PETG": "PETG", "PET": "PETG", "PCTG": "PCTG",
     "PA": "PA", "PA-CF": "PA-CF", "PPA-CF": "PPA-CF", "PPA-GF": "PPA-GF", "PC": "PC", "PVA": "PVA",
     "HIPS": "HIPS", "BVOH": "BVOH", "TPU": "TPU",
 }
-# filament_id of each "Generic <family> @System" preset in OrcaSlicer's OrcaFilamentLibrary (resources/profiles/
-# OrcaFilamentLibrary/filament, resolved through "inherits", OrcaSlicer main 32f6db87). OrcaSlicer's plugin API
-# doesn't show a preset's filament_id, so they are listed here. An id OrcaSlicer doesn't know still works: its sync
-# from AMS then takes "Generic <tray_type>" (PresetBundle::sync_ams_list); only an empty one becomes "Generic PLA".
-GENERIC_IDS = {
-    "ABS": "OFY9muEs", "ASA": "OFLPAxz3", "BVOH": "OFo2UF2C", "CoPE": "OFjt9en1", "EVA": "OFCD8qiU",
-    "HIPS": "OFsFon5l", "PA": "OFg8ndtj", "PA-CF": "OFQLcbps", "PC": "OFLakOUI", "PCTG": "OFu1evlr",
-    "PE": "OFPklMI1", "PETG": "OFYPdQJh", "PHA": "OF74KeQR", "PLA": "OFDSrzZ8", "PLA High Speed": "OFmpMwxS",
-    "PLA Matte": "OFmY0l6t", "PLA Silk": "OFesA6rF", "PLA-CF": "OFWbdGsC", "PP": "OF1UNk9P", "PPA-CF": "OF8tPByX",
-    "PPA-GF": "OF8Tlg47", "PVA": "OFDvXujf", "SBS": "OFhQfUQY", "TPU": "OFgbpcy9",
-}
+# GENERIC_IDS (filament_id of each "Generic <family> @System" preset) comes from filmatch.
 _SUB_TYPES = {"CF": "-CF", "GF": "-GF", "SNAPSPEED": " HIGH SPEED", "HS": " HIGH SPEED", "SILK": " SILK",
               "WOOD": " WOOD", "MATTE": " MATTE", "MARBLE": " MARBLE"}
 
 # print_stats.state -> gcode_state (DM set_print_state); cancelled and error are FAILED, as MRA.
 GCODE_STATE = {"standby": "IDLE", "printing": "RUNNING", "paused": "PAUSE", "complete": "FINISH",
-               "cancelled": "FAILED", "error": "FAILED"}
+               "cancelled": "FAILED", "error": "FAILED",
+               "ready": "IDLE", "shutdown": "FAILED"}   # Klippy's own state, when print_stats gave none
 PRINT_STAGE = {"printing": 1, "paused": 2, "complete": 3, "error": 4}   # MRA mc_print_stage
 
 
@@ -66,25 +117,63 @@ class JobError(RuntimeError):
 # ---------------------------------------------------------------- status push
 
 def tray_type(ftype, sub_type=""):
-    """Base material + optional -CF/-GF (matching u1_moonraker_agent's combine_filament_type)."""
-    base, sub = str(ftype or "").strip().upper(), str(sub_type or "").strip().upper()
-    if not base or base == "NONE":
+    """SPA combine_filament_type (OrcaSlicer #16300): finishes keep the base type, CF/GF change it."""
+    base, sub = " ".join(str(ftype or "").split()).upper(), str(sub_type or "").strip().upper()
+    if not base:
         return "PLA"
-    return base + {"CF": "-CF", "GF": "-GF"}.get(sub, "")
+    if base in ("PLA HIGH SPEED", "PLA-HS", "PLA HS", "PLA MATTE", "PLA SILK", "PLA-SILK", "PLA WOOD"):
+        base = "PLA"
+    fibre = re.fullmatch(r"(CF|GF)[0-9]*", sub)
+    if fibre:
+        suffix = "-" + fibre.group(1)
+        return base if base.endswith(suffix) else base + suffix
+    return base
 
 
 def material_family(material):
     """OrcaFilamentLibrary family of a material, or None: the table, else the longest family named in it as a
-    whole word."""
-    text = " ".join(str(material or "").split()).upper()
-    return FILAMENT_FAMILIES.get(text) or next(
-        (FILAMENT_FAMILIES[k] for k in sorted(FILAMENT_FAMILIES, key=len, reverse=True)
-         if re.search(r"(?<![A-Z0-9])%s(?![A-Z0-9])" % re.escape(k), text)), None)
+    whole word. A nylon grade (PA6, PA12-CF) is its nylon: Generic PA / PA-CF, never an empty id (Generic PLA)."""
+    return filmatch.generic_family(_ungraded(material), FILAMENT_FAMILIES)
 
 
-def generic_filament_id(material):
-    """filament_id of the material's "Generic <family> @System" preset, or ""."""
-    return GENERIC_IDS.get(material_family(material), "")
+def _ungraded(material):
+    """'PA6-CF' / 'PA12' -> 'PA-CF' / 'PA': the grade number dropped, the filler kept."""
+    return re.sub(r"(?i)\b(P?PA)(?:6|11|12|66|612)(?=\b|-)", r"\1", " ".join(str(material or "").split()))
+
+
+# filament_id of Snapmaker's own "@U1" presets (OrcaSlicer resources/profiles/Snapmaker/filament), by the type and
+# sub-type the U1 reads from a Snapmaker spool's tag: sync from AMS then loads e.g. "Snapmaker PLA SnapSpeed @U1",
+# not "Generic PLA High Speed". Unknown pairs keep the Generic preset.
+SNAPMAKER_IDS = {
+    ("PLA", ""): "OFlufQpZ", ("PLA", "BASIC"): "OFhmxnYw", ("PLA", "SNAPSPEED"): "OFwhLMs4",
+    ("PLA", "MATTE"): "OFF9cgY5", ("PLA", "SILK"): "OFWgFOjn", ("PLA", "ECO"): "OFpu74Qe",
+    ("PLA", "GLOW"): "OFfD87Gy", ("PLA", "LITE"): "OFEOnBj6", ("PLA", "METAL"): "OFtybfNX",
+    ("PLA", "TRANSLUCENT"): "OFLTYJW0", ("PLA", "WOOD"): "OFdd8ZqJ", ("PLA", "CF"): "OFhQf8ou",
+    ("PLA-CF", ""): "OFhQf8ou", ("PETG", ""): "OF4WB37S", ("PETG", "HF"): "OFL9aRjN",
+    ("PETG", "TRANSLUCENT"): "OFW8lqnb", ("PETG", "CF"): "OFOwQuZM", ("PETG-CF", ""): "OFOwQuZM",
+    ("PET", ""): "OFQYaiGg", ("ABS", ""): "OF72YYTd", ("ASA", ""): "OF1d7c3A", ("PA-CF", ""): "OFEmsric",
+    ("PVA", ""): "OFyhjiNs", ("TPU", ""): "OF65InrS",
+}
+
+
+def snapmaker_filament_id(head):
+    """filament_id of Snapmaker's own U1 preset for a head holding a Snapmaker spool, or ""."""
+    if str(head.get("vendor") or "").strip().casefold() != "snapmaker":
+        return ""
+    key = (str(head.get("type") or "").strip().upper(), str(head.get("sub_type") or "").strip().upper())
+    return SNAPMAKER_IDS.get(key, "")
+
+
+def generic_filament_id(material, sub_type=""):
+    """filament_id of the material's "Generic <family> @System" preset, keeping its finish, or ""."""
+    material, sub = " ".join(str(material or "").split()).upper(), str(sub_type or "").strip().upper()
+    if re.fullmatch(r"(?:CF|GF)[0-9]*", sub):
+        material = tray_type(material, sub)
+    else:
+        suffix = _SUB_TYPES.get(sub, "")
+        if suffix and not material.endswith(suffix):
+            material += suffix
+    return filmatch.generic_filament_id(_ungraded(material), FILAMENT_FAMILIES)
 
 
 def _rgba(colour):
@@ -92,83 +181,224 @@ def _rgba(colour):
     return (c[1:] if c else "FFFFFF") + "FF"
 
 
-def ams_block(heads, preferred=None):
-    """The four toolheads as one four-tray unit (MRA build_ams_payload: id "0", info "0002"), tray id = toolhead.
-    tray_info_idx is what OrcaSlicer's AMS sync matches presets on (filament_id): preferred(head) first (the
-    Spooler preset of the head's Spoolman spool, or ""), else the Generic preset of the head's material."""
-    trays, bits = [], 0
-    for h in heads[:u1.TOOLHEADS]:
-        idx = int(h.get("index", len(trays)))
-        tray = {"id": str(idx), "tag_uid": "0000000000000000"}
-        if h.get("loaded"):
-            bits |= 1 << idx
-            material = tray_type(h.get("type"), h.get("sub_type"))
-            colour = _rgba(h.get("colour"))
-            fid = (preferred(h) if preferred else "") or generic_filament_id(material) or ("U1_%s" % material)
-            tray.update(tray_info_idx=fid, tray_type=material, tray_color=colour)
+def _ace_slot_loaded(slot):
+    status = str(slot.get("status") or "").strip().lower()
+    if status in ("empty", "none"):
+        return False
+    return bool(slot.get("material")) or status not in ("", "unknown")
+
+
+def _active_ace_tray(ace, extruders, direct_heads=()):
+    """Global tray index (0..N) of the active extruder for OrcaSlicer tray_now, or '255'."""
+    active_head = next((i for i, e in enumerate(extruders or []) if e.get("active")), None)
+    if active_head is None:
+        return "255"
+    units = ace.get("units") or []
+    src = (ace.get("heads") or {}).get(str(active_head))
+    if isinstance(src, list) and len(src) == 2 and all(isinstance(x, int) for x in src):
+        for u_idx, u in enumerate(units):
+            if u.get("index", u_idx) == src[0]:
+                return str(u_idx * 4 + src[1])
+    for h in direct_heads:
+        if h.get("index") == active_head:
+            return str(len(units) * 4 + active_head)
+    return "255"
+
+
+def ams_block(heads, preferred=None, ace=None, extruders=None):
+    """Build print.ams payload. Without multiACE: one four-tray U1 unit (id "0", info "0002").
+    With multiACE: one AMS unit per ACE unit (with temp/humidity), plus in head mode an extra
+    'U1 Direct' unit for direct U1 toolheads not fed by any ACE."""
+    if not ace or not ace.get("units"):
+        trays, bits = [], 0
+        for h in heads[:u1.TOOLHEADS]:
+            tray = {"id": str(h["index"]), "tag_uid": "0000000000000000"}
+            if h.get("loaded"):
+                bits |= 1 << h["index"]
+                kind = str(h.get("type") or "").strip() or "PLA"
+                pick = (preferred(h) if preferred else "") or ""
+                fid, ptype = (pick, "") if isinstance(pick, str) else (pick[0] or "", pick[1] or "")
+                material = ptype.upper() if fid and ptype else tray_type(kind, h.get("sub_type"))
+                colour = _rgba(h.get("colour"))
+                colours = [_rgba(c) for c in h.get("colours") or []] or [colour]
+                tray.update(tray_type=material, tray_color=colour, cols=colours, ctype=1, remain=-1,
+                            tray_info_idx=fid or snapmaker_filament_id(h) or generic_filament_id(kind, h.get("sub_type")))
+            else:
+                tray.update(tray_info_idx="", tray_type="", tray_color="00000000", tray_slot_placeholder="1")
+            trays.append(tray)
+        unit = {"id": "0", "info": "0002", "display_name": "U1", "tray": trays}
+        return {"ams": {"ams": [unit], "ams_exist_bits": "1",
+                        "tray_exist_bits": "%X" % bits}}
+
+    ams_units, bits = [], 0
+    ordered_units = sorted(ace["units"], key=lambda u: (min(u.get("toolheads") or [99]), u.get("index", 0)))
+    for u_idx, u in enumerate(ordered_units):
+        trays = []
+        slots = (u.get("slots") or [])[:4]
+        for s_idx in range(4):
+            sl = slots[s_idx] if s_idx < len(slots) else {}
+            tray = {"id": str(s_idx), "tag_uid": "0000000000000000"}
+            if _ace_slot_loaded(sl):
+                bits |= 1 << (u_idx * 4 + s_idx)
+                kind = str(sl.get("material") or "").strip() or "PLA"
+                fake_head = {"vendor": sl.get("brand") or "", "type": kind, "sub_type": ""}
+                material = tray_type(kind)
+                colour = _rgba(sl.get("colour"))
+                tray.update(tray_type=material, tray_color=colour, cols=[colour], ctype=1, remain=-1,
+                            tray_info_idx=snapmaker_filament_id(fake_head) or generic_filament_id(kind))
+            else:
+                tray.update(tray_info_idx="", tray_type="", tray_color="00000000", tray_slot_placeholder="1")
+            trays.append(tray)
+        ams_units.append({
+            "id": str(u_idx),
+            "info": "0002",
+            "display_name": (u.get("name") or ("ACE %d" % (u.get("index", u_idx) + 1))) + (
+                " (%s)" % ",".join("T%d" % (t + 1) for t in u["toolheads"]) if u.get("toolheads") else ""
+            ),
+            "humidity": str(int(u["humidity"])) if isinstance(u.get("humidity"), (int, float)) else "0",
+            "temp": str(u["temp"]) if isinstance(u.get("temp"), (int, float)) else "0",
+            "tray": trays,
+        })
+
+    direct_heads = []
+    if ace.get("mode") == "head":
+        feeders = ace.get("head_feeder") or {}
+        ace_heads = set(ace.get("ace_heads") or [])
+        head_sources = ace.get("heads") or {}
+        if feeders:
+            direct_heads = [h for h in heads[:u1.TOOLHEADS] if feeders.get(str(h["index"]))]
+        elif ace_heads:
+            direct_heads = [h for h in heads[:u1.TOOLHEADS] if h["index"] not in ace_heads]
         else:
-            tray.update(tray_info_idx="", tray_type="", tray_color="00000000", tray_slot_placeholder="1")
-        trays.append(tray)
-    return {"ams": [{"id": "0", "info": "0002", "tray": trays}], "ams_exist_bits": "1", "tray_exist_bits": format(bits, "X")}
+            direct_heads = [h for h in heads[:u1.TOOLHEADS] if head_sources.get(str(h["index"])) is None]
+        if direct_heads:
+            u_idx = len(ams_units)
+            trays = []
+            direct_by_idx = {h["index"]: h for h in direct_heads}
+            for s_idx in range(4):
+                h = direct_by_idx.get(s_idx, {})
+                tray = {"id": str(s_idx), "tag_uid": "0000000000000000"}
+                if h.get("loaded"):
+                    bits |= 1 << (u_idx * 4 + s_idx)
+                    kind = str(h.get("type") or "").strip() or "PLA"
+                    pick = (preferred(h) if preferred else "") or ""
+                    fid, ptype = (pick, "") if isinstance(pick, str) else (pick[0] or "", pick[1] or "")
+                    material = ptype.upper() if fid and ptype else tray_type(kind, h.get("sub_type"))
+                    colour = _rgba(h.get("colour"))
+                    colours = [_rgba(c) for c in h.get("colours") or []] or [colour]
+                    tray.update(tray_type=material, tray_color=colour, cols=colours, ctype=1, remain=-1,
+                                tray_info_idx=fid or snapmaker_filament_id(h) or generic_filament_id(kind, h.get("sub_type")))
+                else:
+                    tray.update(tray_info_idx="", tray_type="", tray_color="00000000", tray_slot_placeholder="1")
+                trays.append(tray)
+            ams_units.append({"id": str(u_idx), "info": "0002", "display_name": "U1 Direct", "tray": trays})
+
+    exist_bits = (1 << len(ams_units)) - 1
+    return {"ams": {
+        "ams": ams_units,
+        "ams_exist_bits": "%X" % exist_bits,
+        "tray_exist_bits": "%X" % bits,
+        "tray_now": _active_ace_tray({**ace, "units": ordered_units}, extruders, direct_heads),
+    }}
 
 
 def _remaining_minutes(view):
-    p, spent = view.get("progress"), view.get("print_duration")
-    if not isinstance(p, (int, float)) or not isinstance(spent, (int, float)) or p <= 0.0 or p >= 1.0:
-        return 0
-    return int(spent * (1 - p) / p // 60)
+    left = u1.time_left(view)
+    return 0 if left is None else int(left // 60)
 
 
-def push_status(view, preferred=None):
-    """{"print": {...}} for on_local_message_fn, from u1.summarize(); preferred as ams_block."""
+def push_status(view, preferred=None, thumbnail="", printer_type=U1_MODEL_ID):
+    """{"print": {...}} for on_local_message_fn, from u1.summarize(); preferred as ams_block; thumbnail: the current
+    file's picture URL (thumbnail_url), or "" for OrcaSlicer's placeholder."""
     state = view.get("state") or "standby"
-    gstate = GCODE_STATE.get(state, "RUNNING")
+    gstate = GCODE_STATE.get(state, "PREPARE")   # startup or unknown: busy for DM (no new job), but no print shown
     if gstate == "IDLE" and view.get("machine_state") not in ("", "IDLE", None):
         gstate = "PREPARE"   # loading, calibrating, updating: DM counts PREPARE as printing, so no new job starts
     active = next((e for e in view.get("extruders") or [] if e.get("active")), {})
     bed = view.get("bed") or {}
     progress = view.get("progress") if isinstance(view.get("progress"), (int, float)) else 0
     fan = view.get("fan") if isinstance(view.get("fan"), (int, float)) else 0
+    aux = view.get("aux_fan") if isinstance(view.get("aux_fan"), (int, float)) else 0
     p = {
         "command": "push_status", "msg": 0, "support_mqtt_alive": True, "sequence_id": "0",
+        "printer_type": printer_type,
+        # The Device tab's job picture (StatusPanel update_sdcard_subtask); empty keeps the placeholder
+        "thumbnail_url": thumbnail or "",
         "gcode_state": gstate, "mc_print_stage": PRINT_STAGE.get(state, 0),
         "mc_print_error_code": 0, "print_error": 0,
         # Both storage reports must say present or the dialog refuses LAN printing (MRA:2167-2184)
-        "sdcard": True, "home_flag": (HAS_SDCARD_NORMAL << 8) | (1 << 15) | (1 << 16),
+        "sdcard": True, "home_flag": HAS_SDCARD_NORMAL << 8 | HAS_PA_CALIBRATION,
         "support_send_to_sd": True,
         "support_bed_leveling": 1,          # SM: Auto Bed Leveling on/off -> task_bed_leveling
         "support_flow_calibration": True,   # SM: Flow Dynamics Calibration -> task_flow_cali (untested)
         "support_timelapse": True,          # SM: Timelapse -> task_record_timelapse (untested)
-        "nozzle_temp_range": [100, 300], "bed_temp_range": [0, 100],
+        "nozzle_temp_range": [0, u1.HOTEND_MAX], "bed_temp_range": [0, u1.BED_MAX],
         "nozzle_temper": active.get("temp") or 0, "nozzle_target_temper": active.get("target") or 0,
         "bed_temper": bed.get("temp") or 0, "bed_target_temper": bed.get("target") or 0,
-        "fan_gear": int(max(0.0, min(1.0, fan)) * 255 + 0.5),
-        "cooling_fan_speed": str(int(max(0.0, min(1.0, fan)) * 15 + 0.5)),
+        # DevFan ParseV1_0: part fan in the low byte, aux fan (big_fan1) in the next
+        "fan_gear": int(max(0.0, min(1.0, fan)) * 255 + 0.5) | int(max(0.0, min(1.0, aux)) * 255 + 0.5) << 8,
+        # DevFan ParseV2_0: the Device tab's fan pop-up offers the aux fan (and, as OrcaSlicer ties the two, a
+        # chamber fan the U1 doesn't have: its line is refused, line_refusal)
+        "support_aux_fan": True,
         "subtask_name": view.get("filename") or "", "gcode_file": view.get("filename") or "",
         "mc_percent": int(round(max(0.0, min(1.0, progress)) * 100)),
         "mc_remaining_time": _remaining_minutes(view),
         "layer_num": int(view.get("layer") or 0), "total_layer_num": int(view.get("total_layers") or 0),
+        "spd_lvl": speed_level(view.get("speed_factor")),
         "lights_report": [{"node": CHAMBER_LIGHT, "mode": "on" if view.get("light") else "off"}],
-        "nozzle_diameter": 0.4,
-        "nozzle_type": "hardened_steel",
+        **ams_block(view.get("heads") or [], preferred, view.get("ace"), view.get("extruders")),
     }
-    purifier = view.get("purifier") or {}
-    if isinstance(purifier.get("temp"), (int, float)):
-        ctemp = round(purifier["temp"], 1)
-        p["chamber_temper"] = ctemp
-        p["device"] = {"ctc": {"info": {"temp": int(round(ctemp)) & 0xFFFF}}}
-    inner_spd = purifier.get("inner_speed")
-    if isinstance(inner_spd, (int, float)):
-        p["big_fan1_speed"] = str(int(max(0.0, min(1.0, inner_spd)) * 15 + 0.5))
-    chamber_spd = purifier.get("cavity_speed")
-    if not isinstance(chamber_spd, (int, float)):
-        chamber_spd = purifier.get("exhaust_speed")
-    if isinstance(chamber_spd, (int, float)):
-        p["big_fan2_speed"] = str(int(max(0.0, min(1.0, chamber_spd)) * 15 + 0.5))
-    heads = view.get("heads") or []
-    if heads:
-        p["ams"] = ams_block(heads, preferred)
-    return {"print": p, "t_utc": int(time.time() * 1000)}
+    if isinstance(view.get("chamber"), (int, float)):   # DevConfig: the Device tab shows it only when told to
+        p.update(chamber_temper=view["chamber"], support_chamber_temp_display=True)
+    return {"print": p}
+
+
+def speed_level(factor):
+    """The Device tab speed level nearest a gcode_move speed_factor (1.0 = 100 %); standard when unknown."""
+    if not isinstance(factor, (int, float)) or isinstance(factor, bool):
+        return 2
+    return min(SPEED_PERCENT, key=lambda lvl: (abs(factor * 100 - SPEED_PERCENT[lvl]), lvl != 2))
+
+
+def camera_source(webcams, base):
+    """(CameraStreamMode name, absolute URL) for the Device tab, from a /server/webcams/list result: the first enabled
+    webcam's MJPEG or RTSP stream (OrcaSlicer plays those), else its snapshot; with no webcam (the stock firmware lists
+    none) the stock camera picture, which needs camera.start_monitor to stay current (monitor_due)."""
+    def absolute(url):
+        return urllib.parse.urljoin(base.rstrip("/") + "/", url.strip()) if isinstance(url, str) and url.strip() else ""
+    cams = webcams.get("webcams") if isinstance(webcams, dict) else None
+    for cam in cams if isinstance(cams, list) else []:
+        if not isinstance(cam, dict) or not cam.get("enabled", True):
+            continue
+        stream, service = absolute(cam.get("stream_url")), str(cam.get("service") or "").lower()
+        if stream.lower().startswith("rtsp://"):
+            return "RTSP", stream
+        if stream and (not service or service.startswith("mjpegstreamer")):
+            return ("HTTPS" if stream.lower().startswith("https://") else "HTTP"), stream
+        if absolute(cam.get("snapshot_url")):
+            return "HTTP_SNAPSHOT", absolute(cam.get("snapshot_url"))
+    return "HTTP_SNAPSHOT", absolute(STOCK_CAMERA)
+
+
+def thumbnail_url(metadata, filename, base):
+    """The URL of the largest thumbnail in a /server/files/metadata result for filename (relative to the gcodes root;
+    the thumbnail paths are relative to its folder), or ""."""
+    thumbs = metadata.get("thumbnails") if isinstance(metadata, dict) else None
+    thumbs = [t for t in thumbs if isinstance(t, dict) and isinstance(t.get("relative_path"), str)
+              and t["relative_path"] and ".." not in t["relative_path"].split("/")] if isinstance(thumbs, list) else []
+    if not thumbs or not filename:
+        return ""
+    best = max(thumbs, key=lambda t: (t.get("width") or 0) * (t.get("height") or 0))
+    folder = str(filename).lstrip("/").rpartition("/")[0]
+    path = (folder + "/" if folder else "") + best["relative_path"]
+    return base.rstrip("/") + "/server/files/gcodes/" + urllib.parse.quote(path)
+
+
+def monitor_due(now, watched_at, requested_at):
+    """Whether to send camera.start_monitor now: the Device tab showed the stock camera picture in the last
+    MONITOR_WATCHED s, and the last request (None: never) is MONITOR_EVERY s old."""
+    return watched_at is not None and now - watched_at <= MONITOR_WATCHED and (
+        requested_at is None or now - requested_at >= MONITOR_EVERY)
 
 
 def version_reply(firmware, product="Snapmaker U1"):
@@ -189,7 +419,7 @@ def gcode_reply(seq, param, ok):
 
 def parse_command(json_str):
     """A Device tab command -> {"kind", ..., "seq"}. Kinds: get_version, get_access_code, pushall, noop, pause,
-    resume, stop, gcode (script), set_light (on), unsupported, invalid."""
+    resume, stop, gcode (script; also the speed level, as M220), set_light (on), unsupported, invalid."""
     try:
         msg = json.loads(json_str)
     except (TypeError, ValueError):
@@ -210,28 +440,81 @@ def parse_command(json_str):
         out = {"kind": name}
     elif section == "pushing" and name in ("start", "stop"):
         out = {"kind": "pushall" if name == "start" else "noop"}
-    elif section == "system" and name == "ledctrl" and body.get("led_mode") in ("on", "off"):
+    elif section == "system" and name == "ledctrl" and body.get("led_node") == CHAMBER_LIGHT \
+            and body.get("led_mode") in ("on", "off"):
         out = {"kind": "set_light", "on": body["led_mode"] == "on"}
     elif section == "print" and name in ("pause", "resume", "stop"):
         out = {"kind": name}
-    elif section == "print" and name == "set_bed_temp" and isinstance(body.get("temp"), (int, float)):
-        out = {"kind": "set_bed_temp", "temp": body["temp"]}
-    elif section == "print" and name == "set_nozzle_temp" and isinstance(body.get("target_temp"), (int, float)):
-        out = {"kind": "set_nozzle_temp", "target_temp": body["target_temp"],
-               "extruder_index": int(body.get("extruder_index") or 0)}
-    elif section == "print" and name == "home":
-        out = {"kind": "home"}
+    elif section == "print" and name == "print_speed" and str(body.get("param")) in ("1", "2", "3", "4"):
+        out = {"kind": "gcode", "script": "M220 S%d" % SPEED_PERCENT[int(body["param"])]}
     elif section == "print" and name == "gcode_line" and isinstance(body.get("param"), str) \
             and body["param"].strip():
-        script = body["param"].strip()
-        m = re.fullmatch(r"M106\s+P([23])\s+S(\d+(?:\.\d+)?)", script, re.I)
-        if m:
-            fan_name = "circulation_fan" if m.group(1) == "2" else "cavity_fan"
-            speed = max(0.0, min(1.0, float(m.group(2)) / 255.0))
-            out = {"kind": "set_generic_fan", "fan": fan_name, "speed": speed, "param": body["param"]}
-        else:
-            out = {"kind": "gcode", "script": body["param"]}   # MRA: Klipper runs it as given
+        out = {"kind": "gcode", "script": body["param"]}   # MRA: Klipper runs it as given (guarded_line excepted)
     return {**(out or {"kind": "unsupported"}), "seq": seq}
+
+
+# What the Device tab sends to home, heat and cool (IPrinterAgent.hpp command_go_home, command_set_bed and
+# command_set_nozzle, DevFan.cpp command_control_fan): G-code lines, as this agent reports no MQTT control (DM "fun").
+# Their heat-and-wait forms (M109, M190) take the same limits. SET_HEATER_TEMPERATURE is left to Klipper's max_temp.
+GUARDED = {"G28": None, "M104": u1.HOTEND_MAX, "M109": u1.HOTEND_MAX, "M140": u1.BED_MAX, "M190": u1.BED_MAX,
+           "M106": 255}   # code -> highest S
+# Setting a heater target also runs while the U1 prints or is paused, as the dashboard's temperatures do
+# (service.cmd_temperature); homing, fans and the heat-and-wait forms only on an idle U1.
+WHILE_BUSY = ("M104", "M140")
+# Device tab fan (DevFan FanType, M106 P) -> u1.fan_command's fan. The U1's firmware knows only P2 (fan.py
+# aux_cool_fan_id), so P1 runs as the dashboard's part fan line; P3 (chamber) has no fan on the U1.
+DEVICE_FANS = {1: "part", 2: "aux"}
+
+
+def guarded_line(script):
+    """[(line, code, {letter: number or None})] for the Device tab home, heater and fan lines in script (any line of
+    it, comments dropped); empty when there are none and the script runs as given."""
+    out = []
+    for line in str(script or "").splitlines():
+        words = line.split(";", 1)[0].upper().split()
+        if not words or words[0] not in GUARDED:
+            continue
+        args = {}
+        for w in words[1:]:
+            try:
+                args[w[0]] = float(w[1:]) if len(w) > 1 else None
+                if args[w[0]] is not None and not math.isfinite(args[w[0]]):
+                    args[w[0]] = None   # nan / inf: no number
+            except ValueError:
+                args[w[0]] = None
+        out.append((" ".join(line.split()), words[0], args))
+    return out
+
+
+def line_refusal(script, view):
+    """Why the Device tab may not run the guarded_line lines of script now (translated), or None. Only while the U1
+    is idle (heater targets, WHILE_BUSY, at any time); heater targets 0..the U1 limit, fan 0..255 and only the U1's
+    fans (DEVICE_FANS), toolhead T0..T3."""
+    lines = guarded_line(script)
+    if any(code not in WHILE_BUSY for _, code, _ in lines) and u1.machine_busy(view):
+        return tr("the U1 is busy (%s)") % (view.get("machine_state") or view.get("state") or "").lower()
+    for text, code, args in lines:
+        top, s, t = GUARDED[code], args.get("S"), args.get("T", 0)
+        if top is not None and (s is None or not 0 <= s <= top):
+            return tr("%s out of range (0 to %d)") % (text, top)
+        if code in ("M104", "M109") and (t is None or t != int(t) or not 0 <= t < u1.TOOLHEADS):
+            return tr("bad toolhead")
+        if code == "M106" and "P" in args and args["P"] not in DEVICE_FANS:
+            return tr("the U1 has no such fan (%s)") % text
+    return None
+
+
+def device_script(script):
+    """script as the U1 runs it: each Device tab fan line (M106 P1 or P2, checked by line_refusal) becomes the
+    dashboard's line for that fan (u1.fan_command); every other line is sent as given."""
+    lines, out = str(script or "").splitlines(), []
+    for line in lines:
+        found = guarded_line(line)
+        if found and found[0][1] == "M106" and found[0][2].get("P") in DEVICE_FANS:
+            args = found[0][2]
+            line = u1.fan_command(DEVICE_FANS[int(args["P"])], args["S"] * 100 / 255)
+        out.append(line)
+    return script if out == lines else "\n".join(out)
 
 
 # ---------------------------------------------------------------- print job
@@ -276,18 +559,31 @@ def upload_name(name, source):
         if name.lower().endswith(ext):
             name = name[:-len(ext)]
     name = re.sub(r'[\x00-\x1f\x7f"#;*/\\]', "_", name).lstrip(". ")
-    return (name or "print")[:240] + ".gcode"
+    # 255 bytes on the printer, not characters: CJK and emoji names are cut whole characters at a time
+    return (name or "print").encode("utf-8")[:240].decode("utf-8", "ignore") + ".gcode"
 
 
-def sweep_jobs(work_dir):
-    """Remove job-*.gcode work files left by an earlier session (OrcaSlicer closed mid-job). Returns the count."""
+JOB_STALE_S = 3600   # a job file lives for one send (minutes); an hour old, its session is gone
+
+
+def sweep_jobs(work_dir, now=None):
+    """Remove job-*.gcode work files left by an earlier session (OrcaSlicer closed mid-job): only those older
+    than JOB_STALE_S, never one another OrcaSlicer window is sending now. Returns the count."""
     try:
         names = os.listdir(work_dir)
     except OSError:
         return 0
-    stale = [n for n in names if re.fullmatch(r"job-[0-9a-f]+\.gcode", n)]
-    for n in stale:
-        _remove(os.path.join(work_dir, n))
+    now = time.time() if now is None else now
+    stale = []
+    for n in names:
+        path = os.path.join(work_dir, n)
+        try:
+            if re.fullmatch(r"job-[0-9a-f]+\.gcode", n) and now - os.stat(path).st_mtime > JOB_STALE_S:
+                stale.append(path)
+        except OSError:   # gone meanwhile
+            continue
+    for path in stale:
+        _remove(path)
     return len(stale)
 
 
@@ -343,7 +639,7 @@ def prepare_gcode(path, plate_index, options, view, ams_mapping, version, work_d
     Returns (temp path, mapping, filaments, choice). Raises JobError: not a U1 print, or the mapping has warnings.
     view=None (Send, no print starts): fixes only, no toolhead check.
     choose(view, filaments, mapping, prefs, lines, cfg) -> None (no print setup shown) or the print setup's answer
-    {"map", "prefs", "purifier", "heads", "commands"} (its warnings already acknowledged and checked; the top-cover
+    {"map", "prefs", "purifier", "heads", "commands", "multiace"} (its warnings already acknowledged and checked; the top-cover
     fan speeds in prefs go into the G-code); raises Cancelled."""
     tmp = _copy_job(path, plate_index, work_dir)
     try:
@@ -353,12 +649,13 @@ def prepare_gcode(path, plate_index, options, view, ams_mapping, version, work_d
             raise JobError(tr("this G-code was not sliced for a Snapmaker U1"))
         mapping, filaments, heads, choice = None, gcode.filaments(lines, cfg), None, None
         done = setup_done(lines)
+        ace = u1.multiace(view)   # multiACE routes the filaments: no mapping, the file left as sliced
         if view is not None:
             heads = view["heads"]
-            mapping = job_mapping(ams_mapping, filaments, heads)
+            mapping = {} if ace else job_mapping(ams_mapping, filaments, heads)
             choice = choose(view, filaments, mapping, prefs, lines, cfg) if choose and not done else None
             if choice:
-                mapping, heads = choice["map"], choice.get("heads") or heads
+                mapping, heads, ace = choice["map"], choice.get("heads") or heads, choice.get("multiace", ace)
                 fans = {k: choice["prefs"][k] for k in u1.COVER_FANS if k in choice["prefs"]}
                 options = {**options, **fans, "purifier": choice["purifier"]}
             else:
@@ -366,7 +663,9 @@ def prepare_gcode(path, plate_index, options, view, ams_mapping, version, work_d
                 if problems:
                     raise JobError(tr("%s. Pick other slots in the print dialog, or load the filament.") % "; ".join(problems))
         if not done:
-            lines, _ = gcode.process(lines, cfg, options, mapping, heads, version)
+            lines, _ = gcode.process(lines, cfg, options, None if ace else mapping, None if ace else heads, version)
+            if not ace:
+                lines = gcode.stored_pressure_advance(lines, (choice or {}).get("pa"))
             gcode.write(tmp, lines + ([SETUP_DONE] if choice else []), newline)
         return tmp, mapping, filaments, choice
     except BaseException:
@@ -388,13 +687,25 @@ def _busy_reason(view):
     return tr("the U1 is busy (%s); wait for it to finish first") % (view["machine_state"] or view["state"]).lower()
 
 
+BUSY_STORED = "%s is busy (%s): the file is sent and nothing is started; print it from Files when it is free"
+
+
+def busy_stored(label, view):
+    """What a send to a busy U1 did: stored the file for later, started nothing."""
+    return tr(BUSY_STORED) % (label, (view["machine_state"] or view["state"]).lower())
+
+
+def refuse_running_name(view, filename):
+    """An upload under the name the U1 is printing now would replace the running print's file."""
+    if u1.is_busy(view["state"]) and view["filename"].lstrip("/") == filename:
+        raise JobError(tr("the U1 is printing %s now; send it under another name or wait") % filename)
+
+
 def send_job(client, path, name, plate_index, options, version, work_dir, progress=None, cancelled=None):
     """Send (upload only, no print starts): the G-code fixes, then the upload. Returns the printer file name.
     Refuses a name the U1 is printing now: the upload would replace the running print's file."""
     filename = upload_name(name, path)
-    view = u1.summarize(client.query(u1.STATUS_OBJECTS))
-    if u1.is_busy(view["state"]) and view["filename"].lstrip("/") == filename:
-        raise JobError(tr("the U1 is printing %s now; send it under another name or wait") % filename)
+    refuse_running_name(u1.summarize(client.query(u1.STATUS_OBJECTS)), filename)
     tmp, _, _, _ = prepare_gcode(path, plate_index, options, None, None, version, work_dir)
     try:
         client.upload(tmp, filename, progress=progress, cancelled=cancelled)
@@ -404,14 +715,15 @@ def send_job(client, path, name, plate_index, options, version, work_dir, progre
 
 
 def run_job(client, path, name, plate_index, ams_mapping, options, offered_prefs, task, version, work_dir,
-            progress=None, cancelled=None, stage=None, choose=None):
+            progress=None, cancelled=None, stage=None, choose=None, switchable=False):
     """Print from the dialog: refuse a busy U1, map (and ask, see prepare_gcode's choose) and fix the G-code,
     upload, send the toolhead map and print options (u1.preprint_script), then start the print.
     task: {"bed_leveling", "flow_cali", "timelapse"}. offered_prefs(view) -> the prefs u1control offers for this
-    printer. Returns {"filename", "mapping", "filaments", "script"}. Raises JobError, Cancelled or
-    moonraker.PrinterError."""
+    printer. switchable: the print setup can pick another printer (its answer's "printer" has the client), so a
+    busy first printer is left to it. Returns {"filename", "mapping", "filaments", "script", "choice"}. Raises
+    JobError, Cancelled or moonraker.PrinterError."""
     view = u1.summarize(client.query(u1.STATUS_OBJECTS))
-    if u1.machine_busy(view):
+    if u1.machine_busy(view) and not switchable:
         raise JobError(_busy_reason(view))
     prefs = job_prefs(offered_prefs(view), task.get("bed_leveling"), task.get("flow_cali"), task.get("timelapse"))
     tmp, mapping, filaments, choice = prepare_gcode(path, plate_index, options, view, ams_mapping, version, work_dir,
@@ -419,11 +731,14 @@ def run_job(client, path, name, plate_index, ams_mapping, options, offered_prefs
     try:
         if choice:
             prefs, view = choice["prefs"], {**view, "heads": choice.get("heads") or view["heads"]}
+            client = (choice.get("printer") or {}).get("client") or client
             if cancelled and cancelled():
                 raise Cancelled()
             now = u1.summarize(client.query(u1.STATUS_OBJECTS))   # the print setup may have stayed open a while
             if u1.machine_busy(now):
                 raise JobError(_busy_reason(now))
+        elif u1.machine_busy(view):   # switchable, but no print setup was shown
+            raise JobError(_busy_reason(view))
         script = u1.preprint_script(mapping, prefs, choice.get("commands", False) if choice else False)
         filename = upload_name(name, path)
         if stage:
@@ -436,11 +751,12 @@ def run_job(client, path, name, plate_index, ams_mapping, options, offered_prefs
             raise JobError(tr("%s; the file is on the U1, nothing was started") % _busy_reason(after))
         for t in sorted(set(mapping.values())):
             if any(view["heads"][t].get(k) != after["heads"][t].get(k) for k in HEAD_FACTS):
-                raise JobError(tr("T%d changed during the upload; the file is on the U1, nothing was started. "
-                               "Print again.") % (t + 1))
+                raise JobError(tr("T%d changed during the upload (%s); the file is on the U1, nothing was started. "
+                               "Print again.") % (t + 1, u1.head_change(view["heads"][t], after["heads"][t])))
         if stage:
             stage("start")
-        client.gcode(script)
+        if script:
+            client.gcode(script)
         if cancelled and cancelled():
             raise Cancelled()
         client.print_start(filename)

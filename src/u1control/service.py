@@ -14,6 +14,7 @@ on their own thread, against the printer they were pressed for.
 import base64
 import contextlib
 import hashlib
+import math
 import queue
 import re
 import threading
@@ -26,7 +27,7 @@ import spoolman as sm
 import u1
 import usage
 from files import GCODE_ROOT, FilesMixin, _local_name, _new_file, _safe_path, download_folder  # noqa: F401  (_safe_path: used by tests and callers)
-from moonraker import Moonraker, PrinterError
+from moonraker import REACH_REASONS, Moonraker, PrinterError
 from stockview import StockMixin
 from usage import job_key, printer_ident  # noqa: F401  (job_key: used by tests)
 from i18n import tr
@@ -38,11 +39,14 @@ CAMERA_RETRY = 2.0
 CAMERA_KEEPALIVE = 50.0
 FRAME_MIN_INTERVAL = 0.2    # ~5 fps cap unless the camera_fps setting asks for more (set_camera_fps)
 FRAME_SLOWEST = 1.0         # s: an unchanging camera picture is still fetched this often
+FRAME_IDLE_INTERVAL = 0.5   # s: a printer that isn't printing is asked at most twice a second, whatever camera_fps says
 FRAME_SAME_BEFORE_SLOWING = 2   # unchanged pictures in a row before asking half as often
 FRAME_ACK_TIMEOUT = 2.0     # fetch the next frame without an ack after this long
 SNAPSHOT_MAX_AGE = 10.0     # s: Save picture keeps only a camera frame this fresh
 URGENT = ("emergency_stop", "pause", "cancel")   # never wait behind the command worker
-DEDICATED = URGENT + ("download", "screen_touch", "stock", "usage", "usage_ack", "snapshot")  # own short-lived thread
+SWIPE_MAX_POINTS = 24   # a drag is thinned to this many points
+SWIPE_MAX_IN = 5000     # longest path accepted at all
+DEDICATED = URGENT + ("connect", "download", "screen_touch", "screen_swipe", "stock", "usage", "usage_ack", "snapshot", "bed_mesh")  # own short-lived thread
 # ("stock" only reads files; "usage"/"usage_ack" only read or write the local ledger, never Spoolman;
 # "snapshot" only writes the last camera picture to a local file)
 THUMB_QUEUE = 8             # thumbnails waiting at most; the page asks for a few at a time
@@ -59,8 +63,7 @@ M112_RE = re.compile(r"(^|\n)\s*M112\b", re.I)
 GCODE_STORE_COUNT = 100           # console: printer replies read back at most
 CONSOLE_MAX_CHARS = 4000
 STALE = "the selected printer changed; nothing was sent to it"
-HOTEND_MAX = 320                  # °C: what cmd_temperature clamps to (the page shows and validates the same)
-BED_MAX = 110
+HOTEND_MAX, BED_MAX = u1.HOTEND_MAX, u1.BED_MAX   # °C: what cmd_temperature clamps to (the page shows and validates the same)
 NO_U1 = "no U1 selected: choose a Snapmaker U1 printer with an address"
 FOLLOW_RETRY, FOLLOW_RETRY_MAX = 30.0, 300.0   # s: spool follow back-off after a failed Spoolman read (doubling)
 FIRMWARE_RETRY = 30.0             # s between firmware checks while the Firmware Config API gave no clear answer
@@ -70,8 +73,9 @@ class Target:
     """Where to connect, resolved by the plugin on the UI thread."""
 
     def __init__(self, host, api_key="", name=settings.CONNECTION["printer_name"], spoolman_url="",
-                 spoolman_auto=True, spoolman_report_usage=True, spoolman_write_printer=True):
+                 spoolman_auto=True, spoolman_report_usage=True, spoolman_write_printer=True, others=()):
         self.host, self.api_key, self.name = host, api_key, name or settings.CONNECTION["printer_name"]
+        self.others = tuple(others)   # the other known printers' Spoolman location prefixes (settings.other_labels)
         self.spoolman_url = spoolman_url
         self.spoolman_auto = spoolman_auto
         self.spoolman_report_usage = spoolman_report_usage
@@ -86,11 +90,14 @@ class Target:
 
 
 class Service(FilesMixin, usage.UsageMixin, StockMixin):
-    def __init__(self, publish, log=print, client_factory=Moonraker, ledger_path=None):
+    def __init__(self, publish, log=print, client_factory=Moonraker, ledger_path=None, spool_cache_path=None):
         self.publish = publish
+        self._cache_saved = None
+        self.spool_cache_path = spool_cache_path   # the last Spoolman list, so a fresh tab or restart shows it at once
         self.log = log
         self.client_factory = client_factory
         self.lock = threading.RLock()
+        self._touch_lock = threading.Lock()   # one touchscreen gesture at a time
         self._op = threading.local()   # (generation, client, target, pinned) of the request this thread runs
         self.target = None
         self.client = None
@@ -132,7 +139,9 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         self.spoolman_link = ""
         self.follow_wait, self.follow_retry_at = 0.0, 0.0   # spool follow back-off after a failed Spoolman read
         self.spools, self.bindings, self.written = [], {}, {}
-        self.last_heads, self.last_view, self.last_rfid = None, None, None
+        self.spools_fresh = False   # a Spoolman read this generation made self.spools; else it is the saved list
+        self.last_heads, self.last_view, self.last_rfid, self.last_ace_sig = None, None, None, None
+        self.job_estimate = (None, None)   # (file name, its slicer estimated_time): read once per file
         self.last_frame_at = 0.0
         self.frame_interval = FRAME_MIN_INTERVAL   # the camera_fps ceiling
         self.frame_wait = FRAME_MIN_INTERVAL       # what is asked now: between frame_interval and FRAME_SLOWEST
@@ -161,6 +170,8 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
                 self.client = client
                 self._reset_printer_state()
             self.target = target
+        if changed:
+            self.load_spool_cache(target)
         self.ledger.fill_api_key(target.ident, target.api_key)   # jobs restored from disk keep no key
         if not target.spoolman_report_usage or not target.spoolman_url:
             self.ledger.forget_pending()   # reporting off or no Spoolman: stop waiting (and retrying) silently
@@ -192,6 +203,8 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
 
     def set_camera_fps(self, fps):
         """Most camera pictures a second to ask for (settings.CAMERA_FPS)."""
+        if isinstance(fps, bool) or not isinstance(fps, (int, float)) or not 0 < fps < math.inf:
+            return   # 0, negative or not a number: the current rate stays
         self.frame_interval = self.frame_wait = 1.0 / fps
 
     def ack_frame(self):
@@ -201,6 +214,9 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         """gen: the generation the page last saw (from "connect"); a different one means the page asked
         about a printer that is no longer selected."""
         args = args or {}
+        if not isinstance(args, dict):   # a malformed page message: answered, never run with made-up arguments
+            self.publish({"type": "reply", "id": request_id, "error": tr("unknown command %s") % command})
+            return
         if command == "gcode" and M112_RE.search(str(args.get("script") or "")):
             command, args = "emergency_stop", {}   # M112 typed in the console takes the urgent path
         with self.lock:
@@ -301,39 +317,50 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
     # ------------------------------------------------------------------ monitor
 
     def _watch(self):
-        next_status = 0.0
+        next_status, failing = 0.0, False   # failing: the last status read failed (logged once per outage)
         while not self.closed:
-            now = time.monotonic()
-            with self.lock:
-                active = now < self.lease_until and self.client is not None
-                camera = active and self.camera_on
-                screen = active and self.screen_on
-                gen, client, target = self.generation, self.client, self.target
-            if not active:
-                time.sleep(0.25)
-                continue
-            if now >= next_status:
-                next_status = now + STATUS_EVERY
-                try:
-                    self._push_status()
-                except Exception as e:
-                    next_status = time.monotonic() + STATUS_RETRY
-                    self._status_failed(gen)
-                    if self._current(gen):
-                        self.publish({"type": "offline", "error": str(e)})
-            if screen and now >= self.screen_at:
-                with self._bound(gen, client, target):
-                    self._push_screen()
-            if camera and now >= self.camera_retry_at and self._frame_due():
-                try:
+            try:
+                now = time.monotonic()
+                with self.lock:
+                    active = now < self.lease_until and self.client is not None
+                    camera = active and self.camera_on
+                    screen = active and self.screen_on
+                    gen, client, target = self.generation, self.client, self.target
+                if not active:
+                    time.sleep(0.25)
+                    continue
+                if now >= next_status:
+                    next_status = now + STATUS_EVERY
+                    try:
+                        self._push_status()
+                        if failing:
+                            self.log("u1control: the U1 answers again")
+                        failing = False
+                    except Exception as e:
+                        next_status = time.monotonic() + STATUS_RETRY
+                        if not failing:
+                            self.log("u1control: status read failed: %s" % e)
+                        failing = True
+                        self._status_failed(gen)
+                        if self._current(gen):
+                            self.publish({"type": "offline", "error": str(e) if isinstance(e, PrinterError)
+                                          else tr(REACH_REASONS["failed"])})
+                if screen and now >= self.screen_at:
                     with self._bound(gen, client, target):
-                        self._push_frame()
-                except Exception as e:   # the camera has its own error and retry: status keeps going
-                    self.camera_retry_at = time.monotonic() + CAMERA_RETRY
-                    if self._current(gen):
-                        self.publish({"type": "camera_error", "error": str(e)})
-            else:
-                self._idle(camera)
+                        self._push_screen()
+                if camera and now >= self.camera_retry_at and self._frame_due():
+                    try:
+                        with self._bound(gen, client, target):
+                            self._push_frame()
+                    except Exception as e:   # the camera has its own error and retry: status keeps going
+                        self.camera_retry_at = time.monotonic() + CAMERA_RETRY
+                        if self._current(gen):
+                            self.publish({"type": "camera_error", "error": str(e)})
+                else:
+                    self._idle(camera)
+            except Exception as e:   # never let the monitor die: the page would get no status again until a restart
+                self.log("u1control: monitor round failed: %s\n%s" % (e, traceback.format_exc()))
+                time.sleep(STATUS_RETRY)
 
     def _idle(self, camera):
         """Between monitor rounds: wake when the page shows the last frame or the next one is due, not on a fast tick."""
@@ -358,8 +385,12 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
             if not self._current(gen):
                 return   # the target changed while we were asking: this answer is about the old printer
             view = u1.summarize(status)
+            if view.get("ace"):
+                u1.merge_multiace_state(view["ace"], u1.fetch_multiace_state(client))
             view["busy"] = u1.machine_busy(view)
             view["spool_ids"] = (status.get("print_task_config") or {}).get("filament_spool_id")
+            view["estimated_time"] = self._estimate(client, view["filename"])
+            view["left"] = u1.time_left(view)
             self._spoolman_follow(view, gen)
             for job, outcome in self.ledger.observe(target.ident, view["state"], view["filename"]):
                 self._settle(job, outcome)
@@ -371,8 +402,48 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
                 view["features"] = u1.features(self.gcode_cmds)
                 self.last_view, self.last_state = view, view["state"]
             self._rfid_follow(view, gen)
+            self._ace_follow(view, gen)
             if self._current(gen):
                 self.publish({"type": "status", "data": view})
+
+    def cmd_bed_mesh(self):
+        """Read the active mesh's measured points without starting a calibration."""
+        status = self._client().query({"bed_mesh": ["probed_matrix", "mesh_min", "mesh_max", "profile_name"]})
+        self._ctx()   # a reply from the previously selected printer must not reach the page
+        mesh = status.get("bed_mesh") or {}
+        points = mesh.get("probed_matrix")
+        if not isinstance(points, list) or len(points) < 2 or not isinstance(points[0], list):
+            return None
+        width = len(points[0])
+        if width < 2 or not all(isinstance(row, list) and len(row) == width and
+                                all(type(z) in (int, float) and math.isfinite(z) for z in row)
+                                for row in points):
+            return None
+        lo, hi = mesh.get("mesh_min"), mesh.get("mesh_max")
+        if not all(isinstance(pair, list) and len(pair) == 2 and
+                   all(type(v) in (int, float) and math.isfinite(v) for v in pair) for pair in (lo, hi)):
+            return None
+        size = [end - start for start, end in zip(lo, hi)]
+        if not all(math.isfinite(v) and v > 0 for v in size):
+            return None
+        result = {"points": points, "origin": lo, "size": size}
+        if isinstance(mesh.get("profile_name"), str) and mesh["profile_name"]:
+            result["profile"] = mesh["profile_name"]
+        return result
+
+    def _estimate(self, client, filename):
+        """The slicer's estimated_time of filename (file metadata), or None; asked once per file."""
+        if not filename or self.job_estimate[0] == filename:
+            return self.job_estimate[1]
+        try:
+            est = (client.metadata(filename.lstrip("/")) or {}).get("estimated_time")
+        except (PrinterError, OSError, ValueError, AttributeError) as e:   # file gone, or not a print file
+            self.log("u1control: estimated time of %s not read (%s)" % (filename, e))
+            if not getattr(e, "status", None):
+                return None   # no answer: asked again with the next status
+            est = None
+        self.job_estimate = (filename, est)
+        return est
 
     def _status_failed(self, gen):
         """The printer stopped answering: check its firmware again once it is back (it may have been reflashed)."""
@@ -393,10 +464,28 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         if changed:
             self.publish({"type": "rfid", "heads": changed, "tags": tags})
 
+    def _ace_follow(self, view, gen):
+        """Publish once when any multiACE slot changes its status, material or colour."""
+        ace = view.get("ace")
+        sig = None
+        if ace and ace.get("units"):
+            sig = tuple(
+                (u.get("index"), tuple((s.get("status"), s.get("material"), s.get("colour")) for s in u.get("slots") or []))
+                for u in ace["units"]
+            )
+        with self.lock:
+            if gen != self.generation:
+                return
+            previous, self.last_ace_sig = self.last_ace_sig, sig
+        if previous is not None and sig is not None and sig != previous:
+            self.publish({"type": "ace_changed", "ace": ace})
+
     def _frame_due(self):
-        """At most camera_fps, and the page must have shown the previous frame (ack) unless FRAME_ACK_TIMEOUT passed."""
+        """At most camera_fps (2 a second while nothing prints: little moves then), and the page must have shown the
+        previous frame (ack) unless FRAME_ACK_TIMEOUT passed."""
         waited = time.monotonic() - self.last_frame_at
-        return waited >= self.frame_wait and (self.frame_ack.is_set() or waited >= FRAME_ACK_TIMEOUT)
+        wait = self.frame_wait if u1.is_busy(self.last_state) else max(self.frame_wait, FRAME_IDLE_INTERVAL)
+        return waited >= wait and (self.frame_ack.is_set() or waited >= FRAME_ACK_TIMEOUT)
 
     def _push_frame(self):
         gen, client, _ = self._ctx()
@@ -471,12 +560,13 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         with self.lock:
             if self.spoolman is not None and self.spoolman_gen == gen:
                 return self.spoolman
-        smc = sm.Spoolman(target.spoolman_url, client)
+        url = target.spoolman_url or self.spooler_spoolman()   # none set here: the one Spooler uses, if it runs
+        smc = sm.Spoolman(url, client)
         try:
             smc.connect()
         except sm.SpoolmanError:
             # "none" only on the printer's clear answer; no answer leaves it unknown.
-            if not target.spoolman_url and smc.printer_spoolman is False:
+            if not url and smc.printer_spoolman is False:
                 with self.lock:
                     if gen == self.generation:
                         self.spoolman_link = "none"
@@ -494,9 +584,12 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
             if gen != self.generation:
                 return
             target, kind = self.target, self.firmware["kind"]
-            if self.last_heads is not None and time.monotonic() < self.follow_retry_at and not (
-                    kind == "extended" and isinstance(view.get("spool_ids"), list)):
-                return  # backing off after a failure: the change stays pending (last_heads kept) for the retry
+            spool_link = kind == "extended" and isinstance(view.get("spool_ids"), list)
+            if self.last_heads is not None and not spool_link and (
+                    time.monotonic() < self.follow_retry_at or u1.machine_busy(view)):
+                # backing off after a failure, or the U1 is printing / loading: never write a head then (the manual
+                # bind needs an idle U1 too). The change stays pending (last_heads kept) until it can go.
+                return
             previous, self.last_heads = self.last_heads, heads
             if not target or (not target.spoolman_url and kind != "extended"):
                 return
@@ -523,10 +616,10 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
                     continue  # removed: keep the binding until a new spool shows up
                 if bound and sm.match_score(heads[t], bound) is not None and sm.match_score(heads[t], bound) < 60:
                     continue  # still the same spool
-                pick = sm.best_spool(heads[t], spools, exclude=taken)
+                pick = sm.best_spool(heads[t], spools, exclude=taken, others=target.others)
                 if pick:
                     self._bind(t, pick)
-                    self._notice(tr("T%d now uses Spoolman spool #%d (%s %s)") % (t + 1, pick["id"], pick["vendor"], pick["name"]), gen)
+                    self._notice(tr("T%d now uses Spoolman spool %s") % (t + 1, usage.spool_name(pick)), gen)
             with self.lock:
                 if gen == self.generation:
                     self.follow_wait, self.follow_retry_at = 0.0, 0.0   # works again: next failure is said again
@@ -539,7 +632,7 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
                 self.follow_wait = min(FOLLOW_RETRY_MAX, self.follow_wait * 2 or FOLLOW_RETRY)
                 self.follow_retry_at = time.monotonic() + self.follow_wait
             if first:   # said once; later failures of the same outage stay quiet until it works again
-                self._notice("Spoolman: %s" % e, gen)
+                self._notice(str(e), gen)
 
     def _is_own_write(self, head, state):   # caller holds self.lock
         """True once (and clears the mark) when the head now shows what _bind just wrote to it."""
@@ -560,6 +653,8 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         with self.lock:
             extended = self.firmware["kind"] == "extended"
             previous = self.bindings.get(head)
+            if any(s["id"] == previous and sm.on_other_printer(s.get("location"), target.others) for s in self.spools):
+                previous = None   # another printer took it meanwhile: its location is not ours to clear
         if extended:
             self._client().gcode(sm.filament_command_for(head, spool, True, force))
             self._set_binding(gen, head, spool["id"])
@@ -577,10 +672,10 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         except (PrinterError, sm.SpoolmanError) as e:
             self._reconcile()
             raise sm.SpoolmanError(
-                tr("T%d now shows that filament, but Spoolman did not record spool #%d on T%d (%s); links reloaded "
-                   "from Spoolman") % (head + 1, spool["id"], head + 1, e) if wrote else
-                tr("Spoolman did not record spool #%d on T%d (%s); links reloaded from Spoolman")
-                % (spool["id"], head + 1, e)) from e
+                tr("T%d now shows that filament, but Spoolman did not record spool %s on T%d (%s); links reloaded "
+                   "from Spoolman") % (head + 1, usage.spool_name(spool), head + 1, e) if wrote else
+                tr("Spoolman did not record spool %s on T%d (%s); links reloaded from Spoolman")
+                % (usage.spool_name(spool), head + 1, e)) from e
         self._set_binding(gen, head, spool["id"])
         if previous and previous != spool["id"]:
             try:
@@ -588,8 +683,9 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
                 smc.set_location(previous, "")
             except (PrinterError, sm.SpoolmanError) as e:
                 self._reconcile()
-                raise sm.SpoolmanError(tr("spool #%d is linked to T%d, but spool #%d still lists T%d in Spoolman (%s); "
-                                       "clear its location there") % (spool["id"], head + 1, previous, head + 1, e)) from e
+                raise sm.SpoolmanError(tr("spool %s is linked to T%d, but spool %s still lists T%d in Spoolman (%s); "
+                                       "clear its location there") % (usage.spool_name(spool), head + 1,
+                                                                      usage.spool_name(self.cached_spool(previous)), head + 1, e)) from e
 
     def _set_binding(self, gen, head, spool_id):
         with self.lock:
@@ -597,6 +693,7 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
                 self.bindings = {h: s for h, s in self.bindings.items() if s != spool_id and h != head}
                 self.bindings[head] = spool_id
         self.links_changed()
+        self.save_spool_cache()
 
     def _reconcile(self):
         try:
@@ -608,7 +705,7 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
 
     def cmd_connect(self):
         gen, client, target = self._ctx()
-        info = client.info()
+        info = client.info() or {}
         status, conclusive = ext.Extended(client).probe()
         firmware = u1.detect_firmware(info, status)
         commands = self._commands(client)
@@ -707,14 +804,11 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         view = self._require_idle()
         return self._gcode(u1.cover_fan_command(fan, percent, (view.get("purifier") or {}).get("mode")))
 
-    def cmd_generic_fan(self, fan, percent):
-        """Set part cooling fan (M106) or a Klipper fan_generic (cavity_fan, circulation_fan, exhaust_fan)."""
-        pct = max(0, min(100, int(round(float(percent)))))
-        if fan == "fan":
-            return self._gcode("M106 S%d" % int(round(pct * 255 / 100)))
-        if fan in ("cavity_fan", "circulation_fan", "exhaust_fan"):
-            return self._gcode("SET_FAN_SPEED FAN=%s SPEED=%.2f" % (fan, pct / 100.0))
-        raise ValueError(tr("unknown fan %r") % (fan,))
+    def cmd_fan(self, fan, percent):
+        """Set the part cooling fan or the aux cooling fan now (Temperatures & fans), on an idle U1 only."""
+        line = u1.fan_command(fan, percent)
+        self._require_idle()
+        return self._gcode(line)
 
     @staticmethod
     def _commands(client):
@@ -742,6 +836,52 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         self._require_idle()
         return self._gcode(u1.unload_command(head))
 
+    def cmd_unload_many(self, heads):
+        """Unload several toolheads one after another, as the screen does (u1.unload_batch)."""
+        return self._feed_many(heads, u1.unload_batch, u1.unload_command)
+
+    def cmd_load_many(self, heads):
+        """Load several toolheads (filament waiting at their inlets) one after another, as the screen does."""
+        return self._feed_many(heads, u1.load_batch, u1.load_command)
+
+    def _feed_many(self, heads, batch, single):
+        """The screen's AUTO_FEEDING_BATCH for the heads in order. The batch is always ended, also after a failed
+        step, so no nozzle is left hot. A firmware without the batch macro gets the single commands in turn."""
+        order = []
+        for value in heads or []:
+            head = _head(value)
+            if head not in order:
+                order.append(head)
+        if not order:
+            raise ValueError(tr("no toolhead chosen"))
+        order.sort()
+        self._require_idle()
+        if u1.BATCH_MACRO not in self.gcode_cmds:
+            for head in order:
+                self._gcode(single(head))
+            return {"ok": True, "heads": order, "batch": False}
+        start, steps, end = batch(order)
+        self._gcode(start)
+        try:
+            for lines in steps:
+                for line in lines:
+                    self._gcode(line)
+        finally:
+            try:
+                self._gcode(end)
+            except Exception as error:   # the step's own error matters more
+                self.log("u1control: feeding batch: ending it failed: %s" % error)
+        return {"ok": True, "heads": order, "batch": True}
+
+    def cmd_park(self, head):
+        """Put toolhead `head` back in its dock (the screen's park), e.g. after a manual bed mesh left it picked up."""
+        head = _head(head)
+        view = self._require_idle()
+        # PARK_EXTRUDER homes before it checks the carriage, so a stale card must not send it for a docked head
+        if not view["extruders"][head]["picked"]:
+            raise PrinterError(tr("T%d is not on the carriage") % (head + 1))
+        return self._gcode(u1.park_command(head))
+
     def cmd_reread_rfid(self, head):
         return self._gcode("FILAMENT_DT_UPDATE CHANNEL=%d" % _head(head))
 
@@ -750,15 +890,84 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         x, y = int(x), int(y)
         if not (0 <= x < 4096 and 0 <= y < 4096):
             raise ValueError(tr("touch outside the screen"))
-        self._client().raw("POST", "%s?a=tap&x=%d&y=%d" % (EXT_TOUCH, x, y), b"", timeout=4)
+        with self._touch_lock:
+            self._client().raw("POST", "%s?a=tap&x=%d&y=%d" % (EXT_TOUCH, x, y), b"", timeout=4)
         with self.lock:
             self.screen_at = 0.0   # show the result of the tap right away
         return True
 
+    def cmd_screen_swipe(self, points):
+        """Replay a drag on the printer's touchscreen: press at the first of `points` ([x, y] pairs), move through
+        the rest, release. One command, so the firmware sees the calls in order."""
+        if not isinstance(points, (list, tuple)) or not 2 <= len(points) <= SWIPE_MAX_IN:
+            raise ValueError(tr("touch outside the screen"))
+        path = []
+        for pt in points:
+            if not (isinstance(pt, (list, tuple)) and len(pt) == 2
+                    and all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 4096 for v in pt)):
+                raise ValueError(tr("touch outside the screen"))
+            path.append((pt[0], pt[1]))
+        if len(path) > SWIPE_MAX_POINTS:   # thin evenly, keeping the first and last
+            n = SWIPE_MAX_POINTS - 1
+            path = [path[i * (len(path) - 1) // n] for i in range(n + 1)]
+        client = self._client()
+
+        def send(query):
+            client.raw("POST", "%s?%s" % (EXT_TOUCH, query), b"", timeout=4)
+        with self._touch_lock:   # the firmware has one touch slot: one gesture at a time
+            try:
+                send("a=down&x=%d&y=%d" % path[0])
+                for pt in path[1:]:
+                    send("a=move&x=%d&y=%d" % pt)
+            finally:
+                try:
+                    send("a=up")   # never leave the touchscreen pressed
+                finally:
+                    with self.lock:
+                        self.screen_at = 0.0
+        return True
+
     def cmd_print_file(self, path):
         path = _safe_path(path, (GCODE_ROOT,))
+        if "/" not in path:   # the gcodes folder itself, not a file
+            raise ValueError(tr("bad path %r") % path)
         self._require_idle()
         return self._client().print_start(path[len(GCODE_ROOT) + 1:])
+
+    def cmd_save_pa(self, head):
+        """Save toolhead `head`'s pressure advance as the printer has it now into its bound spool (Spoolman only,
+        nothing goes to the printer), under the key of the nozzle it has: '<diameter>_<volume type>'."""
+        head = _head(head)
+        client = self._client()
+        status = client.query({u1.EXTRUDERS[head]: ["pressure_advance", "nozzle_volume_type"], "configfile": ["settings"]})
+        ext_status = status.get(u1.EXTRUDERS[head]) or {}
+        value = u1._pa_value(ext_status.get("pressure_advance"))
+        key = u1.pa_key(u1.nozzle_diameters((status.get("configfile") or {}).get("settings"))[head],
+                        u1.norm_nozzle(ext_status.get("nozzle_volume_type")))
+        with self.lock:
+            spool_id = self.bindings.get(head)
+        if spool_id is None:
+            raise ValueError(tr("T%d has no Spoolman spool") % (head + 1))
+        if value is None or key is None:
+            raise PrinterError(tr("the U1 didn't report T%d's pressure advance or nozzle") % (head + 1))
+        matrix = self._spoolman().save_pa(spool_id, key, value)
+        self._reconcile()   # the page shows the stored value from the spool list
+        return {"spool": spool_id, "key": key, "value": value, "pa": matrix}
+
+    def cmd_ace_dry(self, unit, start):
+        """multiACE: start or stop one unit's dryer. Only from the page's confirmed click, never while the U1 prints
+        or multiACE swaps; multiACE picks the temperature and time it has set for that unit."""
+        if type(unit) is not int:
+            raise ValueError(tr("that filament unit can't dry"))
+        if u1.ACE_DRY_PROBE not in self._commands(self._client()):
+            raise ValueError(tr("not supported by this firmware"))
+        view = self._require_idle()
+        ace = view.get("ace")
+        if not ace or ace["swapping"]:
+            raise PrinterError(tr("multiACE isn't ready (off, or swapping filament)"))
+        if not any(a["index"] == unit and a["connected"] and a["dryer"] for a in ace["units"]):
+            raise ValueError(tr("that filament unit can't dry"))
+        return self._gcode(u1.ace_dry_command(unit, bool(start)))
 
     def _require_idle(self):
         view = u1.summarize(self._client().query(u1.STATUS_OBJECTS))
@@ -780,6 +989,7 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
             self._require_idle()
             return self._gcode("SDCARD_PRINT_PL_RESTORE")
         if action == "discard":
+            self._require_idle()
             return self._gcode("SDCARD_PRINT_PL_CLEAR_ENV")
         raise ValueError(tr("bad action"))
 
@@ -794,10 +1004,11 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         with self.lock:
             if gen != self.generation:
                 raise PrinterError(tr(STALE))
-            self.spools = spools
+            self.spools, self.spools_fresh = spools, True
             if self.firmware["kind"] != "extended":
-                self.bindings = sm.bindings_from_locations(spools, target.name)
+                self.bindings = sm.bindings_from_locations(spools, target.name, target.others)
             bindings = {str(k): v for k, v in self.bindings.items()}
+        self.save_spool_cache()
         return {"spools": spools, "bindings": bindings, "via": "moonraker" if smc.via_moonraker else "direct"}
 
     def spool_names(self, host):
@@ -810,19 +1021,21 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
             by_id = {s["id"]: s for s in self.spools}
             return {str(h): {"name": " ".join(x for x in (by_id[sid]["vendor"], by_id[sid]["name"]) if x),
                              "colour": by_id[sid].get("colour"), "colours": by_id[sid].get("colours") or [],
-                             "remaining": by_id[sid].get("remaining"), "initial": by_id[sid].get("initial")}
+                             "remaining": by_id[sid].get("remaining"), "initial": by_id[sid].get("initial"),
+                             "pa": by_id[sid].get("pa") or {}}
                     for h, sid in self.bindings.items() if sid in by_id}
 
     def cmd_bind_spool(self, head, spool_id, force=False):
         """force=True sends FORCE=1 (overrides an official/RFID head); only the page's confirmed manual bind sets it."""
         head = _head(head)
-        if not self.spools:
+        spool = self.cached_spool(int(spool_id))
+        if spool is None:   # not in the list we hold (new in Spoolman, or no list yet): one read
             self.cmd_spools()
+            spool = self.cached_spool(int(spool_id))
         with self.lock:
-            spool = next((s for s in self.spools if s["id"] == int(spool_id)), None)
             stock = self.firmware["kind"] != "extended"
         if spool is None:
-            raise ValueError(tr("spool #%s not found") % spool_id)
+            raise ValueError(tr("spool not found"))
         if stock and self._ctx()[2].spoolman_write_printer:
             _check_tag(self._require_idle(), head, force)   # re-read right before writing the head
         self._bind(head, spool, bool(force))
@@ -843,6 +1056,8 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         with self.lock:
             if gen == self.generation and self.bindings.get(head) == sid:
                 self.bindings.pop(head, None)
+        self.save_spool_cache()
+        with self.lock:
             return {"bindings": {str(k): v for k, v in self.bindings.items()}}
 
     # extended firmware -----------------------------------------------------

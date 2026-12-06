@@ -21,7 +21,7 @@ PROFILES_FILE = "profiles.json"          # {"version": 1, "filaments": {"<filame
 KEEP_SLOTS_FILE = "keep_slots.json"      # {"active": true, "printer": "<label>", "ts": <unix s>}, refreshed ~5 s
 KEEP_SLOTS_FRESH = 30.0                  # seconds
 PROFILES_VERSION = 1
-COLOUR_CAP = 120.0   # redmean distance beyond which "nearest colour" is no longer the same spool
+COLOUR_CAP = u1.DELTA_E_NEAR   # delta_e beyond which "nearest colour" is no longer the same spool (was redmean 120)
 
 
 def detect(bundle_ids, filament_presets_meta, settings_file_exists=False):
@@ -135,8 +135,26 @@ def _norm(text):
     return re.sub(r"[^a-z0-9+]", "", str(text or "").lower())
 
 
+def _has_words(name, material):
+    """Whether whole words of the preset name spell material (normalised): PET is not in "PETG", PLA-CF is in
+    "PLA-CF" and "PLA CF"."""
+    words = [_norm(w) for w in _bare(name).split()]
+    return any("".join(words[i:j]) == material for i in range(len(words)) for j in range(i + 1, len(words) + 1))
+
+
 def _bare(name):
     return name[len(NAME_PREFIX):] if name.startswith(NAME_PREFIX) else name
+
+
+def shown_name(name):
+    """How the page shows a preset: Spooler's as "Spooler/<preset>", any other as it is."""
+    return "Spooler/" + _bare(name) if name.startswith(NAME_PREFIX) else name
+
+
+def shown_names(names):
+    """{name: shown} for presets listed together; one whose shown name is another's real name keeps its own."""
+    names = set(names)
+    return {n: n if shown_name(n) in names - {n} else shown_name(n) for n in names}
 
 
 def preset_for_spool(presets, spool, profiles=None, printer_label=""):
@@ -152,8 +170,8 @@ def preset_for_spool(presets, spool, profiles=None, printer_label=""):
     for p in presets:
         bare = _norm(_bare(p["name"]))
         same_vendor = _norm(p.get("vendor")) == vendor if p.get("vendor") else vendor in bare
-        if material and material in bare and vendor and same_vendor:
-            near.append((u1.colour_distance(spool.get("colour"), p.get("colour")), len(p["name"]), p["name"]))
+        if material and _has_words(p["name"], material) and vendor and same_vendor:
+            near.append((u1.delta_e(spool.get("colour"), p.get("colour")), len(p["name"]), p["name"]))
     near.sort()
     return near[0][2] if near and near[0][0] <= COLOUR_CAP else None
 

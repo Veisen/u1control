@@ -18,15 +18,37 @@ import urllib.parse
 import urllib.request
 
 import u1
-from moonraker import PrinterError, _NO_PROXY
+from moonraker import PrinterError, _NO_PROXY, log_once, reach_kind
 from i18n import tr
 
 LOCATION_FMT = "%s T%d"
 PRESET_FIELD = "orca_filament_preset"   # Spoolman extra field, spool then filament: an OrcaSlicer filament preset name
+# Spool extra field shared with SpoolLink's pressure advance (paxx12 Extended Firmware PR #649) and multiACE: a JSON
+# object {"<nozzle diameter>_<nozzle volume type>": PA}, e.g. {"0.4_standard": 0.032}. Same name and keys, on purpose.
+PA_FIELD = "pressure_advance_matrix"
+
+
+# Why a Spoolman call failed (SpoolmanError.code), in words; the usage ledger stores the code and the page says it in
+# the language it shows. Spoolman's own text, its address and the system's reason go to the log.
+SPOOLMAN_REASONS = {
+    "wrong": "another service answers at Spoolman's address",
+    "unknown": "Spoolman's address wasn't found on the network",
+    "refused": "Spoolman refused the connection",
+    "timeout": "Spoolman didn't answer in time",
+    "rejected": "Spoolman turned the request down",
+    "failed": "can't reach Spoolman",
+}
 
 
 class SpoolmanError(RuntimeError):
-    pass
+    code = None   # a SPOOLMAN_REASONS key when Spoolman itself couldn't be used
+
+
+def _failed(code, detail):
+    log_once("Spoolman: %s" % detail)
+    err = SpoolmanError(tr(SPOOLMAN_REASONS[code]))
+    err.code = code
+    return err
 
 
 class Spoolman:
@@ -67,7 +89,7 @@ class Spoolman:
                 "query": urllib.parse.urlencode(query or {}), "body": body})
             if isinstance(result, dict) and result.get("error"):
                 err = result["error"]
-                raise SpoolmanError("Spoolman: %s" % (err.get("message", err) if isinstance(err, dict) else err))
+                raise _failed("rejected", err.get("message", err) if isinstance(err, dict) else err)
             return result.get("response") if isinstance(result, dict) else result
         url = self.url + "/api" + path + ("?" + urllib.parse.urlencode(query) if query else "")
         data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -77,13 +99,13 @@ class Spoolman:
             with self._open(req, timeout=self.timeout) as resp:
                 raw = resp.read(32 * 1024 * 1024)
         except urllib.error.HTTPError as e:
-            raise SpoolmanError(tr("Spoolman said HTTP %d") % e.code)
+            raise _failed("rejected", "%s said HTTP %d" % (self.url, e.code))
         except (OSError, ValueError, http.client.HTTPException) as e:
-            raise SpoolmanError(tr("can't reach Spoolman at %s (%s)") % (self.url, getattr(e, "reason", e)))
+            raise _failed(reach_kind(e), "can't reach %s (%s)" % (self.url, getattr(e, "reason", e)))
         try:
             return json.loads(raw.decode("utf-8")) if raw else None
         except ValueError as e:   # a proxy's login page, or not Spoolman at that address
-            raise SpoolmanError(tr("%s didn't answer like Spoolman (%s)") % (self.url, e)) from e
+            raise _failed("wrong", "%s didn't answer like Spoolman (%s)" % (self.url, e)) from e
 
     # ------------------------------------------------------------------ api
 
@@ -95,6 +117,18 @@ class Spoolman:
 
     def use_weight(self, spool_id, grams):
         return self.call("PUT", "/v1/spool/%d/use" % int(spool_id), body={"use_weight": round(float(grams), 2)})
+
+    def save_pa(self, spool_id, key, value):
+        """Merge {key: value} into the spool's PA_FIELD, creating the text field first when Spoolman lacks it
+        (a PATCH with an unknown extra key is refused). Returns the spool's new matrix."""
+        fields = self.call("GET", "/v1/field/spool") or []
+        if PA_FIELD not in {str(f.get("key")) for f in fields if isinstance(f, dict)}:
+            self.call("POST", "/v1/field/spool/" + PA_FIELD, body={"name": "Pressure Advance Matrix", "field_type": "text"})
+        spool = self.call("GET", "/v1/spool/%d" % int(spool_id)) or {}
+        matrix = {**pa_matrix(spool), key: round(float(value), 6)}
+        extra = {**(spool.get("extra") or {}), PA_FIELD: json.dumps(json.dumps(matrix))}   # Spoolman replaces all extras
+        self.call("PATCH", "/v1/spool/%d" % int(spool_id), body={"extra": extra})
+        return matrix
 
 
 # ---------------------------------------------------------------------- matching
@@ -118,16 +152,39 @@ def preset_link(obj):
     return value.strip() if isinstance(value, str) else ""   # null, true, numbers, lists, objects: no name
 
 
+def pa_matrix(spool):
+    """The spool's PA_FIELD as {key: float}. Spoolman keeps a text extra JSON-encoded, so the value is usually a JSON
+    string holding the JSON object; a bare object is taken too. Anything unreadable is {}."""
+    raw = ((spool or {}).get("extra") or {}).get(PA_FIELD)
+    for _ in range(2):
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                return {}
+    out = {}
+    for k, v in (raw.items() if isinstance(raw, dict) else ()):
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[str(k)] = float(v)
+    return out
+
+
+def _vendor_name(vendor):
+    """Spoolman's vendor object's name; a vendor given as plain text is its name."""
+    name = vendor.get("name") if isinstance(vendor, dict) else vendor
+    return name.strip() if isinstance(name, str) else ""
+
+
 def spool_view(spool):
     """Flatten a Spoolman spool for the UI and for matching."""
-    f = spool.get("filament") or {}
+    f = spool.get("filament") if isinstance(spool.get("filament"), dict) else {}
     colours = f.get("multi_color_hexes")
     colours = [u1.norm_colour(c) for c in colours.split(",")] if isinstance(colours, str) else []
     return {
         "id": spool.get("id"),
         "filament_id": f.get("id"),
         "name": f.get("name") or "",
-        "vendor": (f.get("vendor") or {}).get("name") or "Generic",
+        "vendor": _vendor_name(f.get("vendor")) or "Generic",
         "material": f.get("material") or "",
         "colour": u1.norm_colour(f.get("color_hex")) or (colours[0] if colours else None),
         "colours": [c for c in colours if c],
@@ -139,6 +196,7 @@ def spool_view(spool):
         "extruder_temp": f.get("settings_extruder_temp"),
         "bed_temp": f.get("settings_bed_temp"),
         "orca_preset": preset_link(spool) or preset_link(f),
+        "pa": pa_matrix(spool),
     }
 
 
@@ -148,17 +206,24 @@ def match_score(head, spool):
         return None
     if u1.material_family(head["type"]) != u1.material_family(spool["material"]):
         return None
-    score = u1.colour_distance(head.get("colour"), spool.get("colour"))
+    score = u1.delta_e(head.get("colour"), spool.get("colour"))
     if head["type"].upper() != spool["material"].upper():
-        score += 50
+        score += OTHER_SPELLING
     if head.get("vendor") and head["vendor"].lower() != spool["vendor"].lower():
-        score += 25
+        score += OTHER_VENDOR
     return score
 
 
-def best_spool(head, spools, exclude=(), max_score=120.0):
-    """Closest compatible spool for a toolhead, or None when nothing is close enough."""
-    ranked = sorted((s for s in ((match_score(head, sp), sp) for sp in spools if sp["id"] not in exclude)
+# The redmean offsets (+50, +25) on the delta_e scale: scaled by DELTA_E_NEAR / 120 (ui-foundation 5.22 notes)
+OTHER_SPELLING = 50 * u1.DELTA_E_NEAR / 120   # 6.25
+OTHER_VENDOR = 25 * u1.DELTA_E_NEAR / 120     # 3.125
+
+
+def best_spool(head, spools, exclude=(), max_score=u1.DELTA_E_NEAR, others=()):
+    """Closest compatible spool for a toolhead, or None when nothing is close enough. others: the Spoolman location
+    prefixes of the other known printers; a spool located on one of their slots is theirs, never picked."""
+    ranked = sorted((s for s in ((match_score(head, sp), sp) for sp in spools
+                                 if sp["id"] not in exclude and not on_other_printer(sp.get("location"), others))
                      if s[0] is not None), key=lambda x: x[0])
     return ranked[0][1] if ranked and ranked[0][0] <= max_score else None
 
@@ -167,27 +232,46 @@ def _location_key(text):
     return " ".join(str(text or "").split()).lower()
 
 
-def location_score(location, printer_name, head):
+def relabel(client, old, new):
+    """A renamed printer keeps its links: spools at "<old> T<n>" move to "<new> T<n>". Returns how many moved."""
+    moved = 0
+    for sp in client.spools():
+        m = re.fullmatch(r"(.*\S)\s+[tT](\d+)", " ".join(str(sp.get("location") or "").split()))
+        if m and _location_key(m.group(1)) == _location_key(old):
+            client.set_location(sp["id"], "%s T%s" % (new, m.group(2)))
+            moved += 1
+    return moved
+
+
+def on_other_printer(location, others):
+    """The location is a toolhead slot ("<name> T<n>") of one of `others` (other printers' location prefixes)."""
+    m = re.fullmatch(r"(.*\S)\s+t\d+", _location_key(location))
+    return bool(m and others) and m.group(1) in {_location_key(o) for o in others}
+
+
+def location_score(location, printer_name, head, others=()):
     """How surely a Spoolman location binds toolhead index `head` (0-based) of this printer, the same
     rule Spooler uses: 2 for "<printer name> T<n>", 1 for any name ending in the word "U1" (the old
-    "U1 T<n>" included), 0 for none."""
+    "U1 T<n>" included) unless it is exactly one of `others` (the other known printers' prefixes), 0 for none."""
     key, suffix = _location_key(location), " t%d" % (head + 1)
     if not key.endswith(suffix):
         return 0
     name = key[:-len(suffix)].strip()
     if name == _location_key(printer_name):
         return 2
+    if name in {_location_key(o) for o in others}:
+        return 0
     return 1 if re.fullmatch(r"(?:.*\s)?u1", name) else 0
 
 
-def bindings_from_locations(spools, printer_name):
+def bindings_from_locations(spools, printer_name, others=()):
     """{toolhead: spool_id} from spool locations like "Snapmaker U1 T2" (1-based in the UI). Matches
     Spooler (github.com/bloodf/spooler) so both plugins see the same spool on each head: archived
-    spools never bind; this printer's exact name beats a name that only ends in "U1"; between equals
-    the spool used last wins."""
+    spools never bind; this printer's exact name beats a name that only ends in "U1"; another known
+    printer's name (others) never binds; between equals the spool used last wins."""
     out = {}
     for t in range(u1.TOOLHEADS):
-        scored = [(location_score(sp.get("location"), printer_name, t), sp) for sp in spools
+        scored = [(location_score(sp.get("location"), printer_name, t, others), sp) for sp in spools
                   if not sp.get("archived")]
         best = max((score for score, _ in scored), default=0)
         found = [sp for score, sp in scored if score and score == best]

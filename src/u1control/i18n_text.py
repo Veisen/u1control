@@ -1,10 +1,11 @@
 """Translations of the texts Python writes (see i18n.py). Key: the English text, exactly as in the source.
 
-Every entry has all five languages and the same placeholders in the same order as its key (Polish is kept apart, in
-i18n_text_pl.py, and joined in below). Words for shared terms are OrcaSlicer's own (toolhead, nozzle, bed, preset,
-time-lapse). German is formal ("Sie"), Spanish neutral, Chinese uses its own punctuation, Polish informal ("ty"). Text from the printer, Spoolman or the system fills the placeholders as it came.
+Every entry has all five languages and the same placeholders in the same order as its key (Polish and Czech are kept apart, in
+i18n_text_pl.py and i18n_text_cs.py, and joined in below). Words for shared terms are OrcaSlicer's own (toolhead, nozzle, bed, preset,
+time-lapse). German is formal ("Sie"), Spanish neutral, Chinese uses its own punctuation, Polish and Czech informal ("ty"). Text from the printer, Spoolman or the system fills the placeholders as it came.
 """
 
+from i18n_text_cs import CS
 from i18n_text_pl import PL
 
 
@@ -31,6 +32,9 @@ MESSAGES = {
         '%s. Schalten Sie „Druckvorbereitung vor dem Senden zeigen“ ein, um die Werkzeugköpfe zu wählen.',
         '%s。请打开“发送前显示打印准备”以选择工具头。'),
     "unknown command": _m("comando desconhecido", "comando desconocido", "unbekannter Befehl", "未知命令"),
+    "no such toolhead": _m("essa cabeça não existe", "ese cabezal no existe", "diesen Werkzeugkopf gibt es nicht", "没有这个工具头"),
+    "that preset doesn't fit what T%d holds": _m("esse perfil não serve para o que está no T%d", "ese perfil no sirve para lo que tiene el T%d",
+                                                 "dieses Profil passt nicht zu dem, was T%d hat", "该预设不适合 T%d 中的耗材丝"),
     "open the U1 Control tab for this printer to change its toolheads": _m(
         "abra a aba U1 Control desta impressora para alterar as cabeças",
         "abra la pestaña U1 Control de esta impresora para cambiar sus cabezales",
@@ -70,12 +74,12 @@ MESSAGES = {
     "%s; the file is on the U1, nothing was started": _m(
         "%s; o arquivo está na U1, nada foi iniciado", "%s; el archivo está en la U1, no se inició nada",
         "%s; die Datei liegt auf dem U1, es wurde nichts gestartet", "%s；文件已在 U1 上，未开始任何打印"),
-    "T%d changed during the upload; the file is on the U1, nothing was started. Print again.": _m(
-        "T%d mudou durante o envio; o arquivo está na U1, nada foi iniciado. Imprima de novo.",
-        "T%d cambió durante la subida; el archivo está en la U1, no se inició nada. Imprima de nuevo.",
-        "T%d hat sich während des Hochladens geändert; die Datei liegt auf dem U1, es wurde nichts gestartet. "
+    "T%d changed during the upload (%s); the file is on the U1, nothing was started. Print again.": _m(
+        "T%d mudou durante o envio (%s); o arquivo está na U1, nada foi iniciado. Imprima de novo.",
+        "T%d cambió durante la subida (%s); el archivo está en la U1, no se inició nada. Imprima de nuevo.",
+        "T%d hat sich während des Hochladens geändert (%s); die Datei liegt auf dem U1, es wurde nichts gestartet. "
         "Drucken Sie erneut.",
-        "T%d 在上传期间发生了变化；文件已在 U1 上，未开始任何打印。请重新打印。"),
+        "T%d 在上传期间发生了变化（%s）；文件已在 U1 上，未开始任何打印。请重新打印。"),
     "no U1 address set: set the printer preset's host to the U1's IP": _m(
         "nenhum endereço da U1: defina o host do perfil de impressora com o IP da U1",
         "no hay dirección de la U1: ponga la IP de la U1 como host del perfil de impresora",
@@ -131,18 +135,33 @@ MESSAGES = {
         "la dirección de la impresora cambió con la preparación de la impresión abierta; no se envió nada",
         "die Druckeradresse hat sich geändert, während die Druckvorbereitung geöffnet war; es wurde nichts gesendet",
         "打印准备窗口打开期间打印机地址发生了变化；未发送任何内容"),
-    "the U1 became busy (%s); nothing was sent": _m(
-        "a U1 ficou ocupada (%s); nada foi enviado", "la U1 pasó a estar ocupada (%s); no se envió nada",
-        "der U1 ist inzwischen beschäftigt (%s); es wurde nichts gesendet", "U1 已变为忙碌（%s）；未发送任何内容"),
-    "T%d changed after you chose the toolheads; nothing was sent. Send again.": _m(
-        "T%d mudou depois que você escolheu as cabeças; nada foi enviado. Envie de novo.",
-        "T%d cambió después de elegir los cabezales; no se envió nada. Envíe de nuevo.",
-        "T%d hat sich geändert, nachdem Sie die Werkzeugköpfe gewählt haben; es wurde nichts gesendet. "
+    "the printer list was not saved: it is not a valid list of printers": _m(
+        "a lista de impressoras não foi salva: não é uma lista de impressoras válida",
+        "la lista de impresoras no se guardó: no es una lista de impresoras válida",
+        "die Druckerliste wurde nicht gespeichert: sie ist keine gültige Liste von Druckern",
+        "打印机列表未保存：不是有效的打印机列表"),
+    "the picked printer's toolheads weren't read yet; nothing was sent": _m(
+        "as cabeças da impressora escolhida ainda não foram lidas; nada foi enviado",
+        "aún no se leyeron los cabezales de la impresora elegida; no se envió nada",
+        "die Werkzeugköpfe des gewählten Druckers wurden noch nicht gelesen; es wurde nichts gesendet",
+        "尚未读取所选打印机的工具头；未发送任何内容"),
+    "printing on %s. OrcaSlicer's own upload was stopped, so it reports this as an error.": _m(
+        "imprimindo em %s. O envio do próprio OrcaSlicer foi interrompido, por isso ele mostra isto como erro.",
+        "imprimiendo en %s. Se detuvo la subida propia de OrcaSlicer, por eso lo muestra como un error.",
+        "Druck läuft auf %s. Der eigene Upload von OrcaSlicer wurde gestoppt, daher meldet er dies als Fehler.",
+        "正在 %s 上打印。OrcaSlicer 自身的上传已被停止，因此它将此显示为错误。"),
+    "T%d changed after you chose the toolheads (%s); nothing was sent. Send again.": _m(
+        "T%d mudou depois que você escolheu as cabeças (%s); nada foi enviado. Envie de novo.",
+        "T%d cambió después de elegir los cabezales (%s); no se envió nada. Envíe de nuevo.",
+        "T%d hat sich geändert, nachdem Sie die Werkzeugköpfe gewählt haben (%s); es wurde nichts gesendet. "
         "Senden Sie erneut.",
-        "选择工具头之后 T%d 发生了变化；未发送任何内容。请重新发送。"),
+        "选择工具头之后 T%d 发生了变化（%s）；未发送任何内容。请重新发送。"),
     "Filament %d → T%d: toolhead is empty": _m(
         "Filamento %d → T%d: a cabeça está vazia", "Filamento %d → T%d: el cabezal está vacío",
         "Filament %d → T%d: Der Werkzeugkopf ist leer", "耗材丝 %d → T%d：工具头为空"),
+    "Filament %d → T%d: the filament there is not named": _m(
+        "Filamento %d → T%d: o filamento dessa cabeça não tem nome", "Filamento %d → T%d: el filamento de ese cabezal no tiene nombre",
+        "Filament %d → T%d: Das Filament dort hat keinen Namen", "耗材丝 %d → T%d：该工具头中的耗材丝未命名"),
     "Filament %d (%s) → T%d loaded with %s": _m(
         "Filamento %d (%s) → T%d carregada com %s", "Filamento %d (%s) → T%d cargado con %s",
         "Filament %d (%s) → T%d ist mit %s geladen", "耗材丝 %d（%s）→ T%d 装的是 %s"),
@@ -160,6 +179,23 @@ MESSAGES = {
         "La U1 seleccionada no tiene dirección: haga clic en el icono de Wi-Fi junto a la impresora e introduzca su IP.",
         "Der gewählte U1 hat keine Adresse: Klicken Sie auf das WLAN-Symbol neben dem Drucker und geben Sie die IP ein.",
         "所选的 U1 没有地址：请点击打印机旁的 Wi-Fi 图标并输入其 IP。"),
+    "U1 Control's printer address added to %s, so OrcaSlicer's Print button can send to the U1; save the preset to keep it": _m(
+        "Endereço da impressora do U1 Control adicionado a %s, para o botão Imprimir do OrcaSlicer enviar à U1; salve o perfil para manter",
+        "Dirección de la impresora de U1 Control añadida a %s, para que el botón Imprimir de OrcaSlicer envíe a la U1; guarde el perfil para conservarla",
+        "Die Druckeradresse aus U1 Control wurde zu %s hinzugefügt, damit die Drucken-Schaltfläche von OrcaSlicer an den U1 senden kann; speichern Sie das Profil, um sie zu behalten",
+        "已将 U1 Control 的打印机地址添加到 %s，OrcaSlicer 的“打印”按钮即可发送到 U1；请保存预设以保留"),
+    "OrcaSlicer's Print button stays greyed out (only Export G-code) until the U1 printer preset has an address: click the Wi-Fi icon next to the printer and enter %s": _m(
+        "O botão Imprimir do OrcaSlicer fica cinza (só Exportar G-code) até o perfil da impressora U1 ter um endereço: clique no ícone de Wi-Fi ao lado da impressora e informe %s",
+        "El botón Imprimir de OrcaSlicer queda en gris (solo Exportar G-code) hasta que el perfil de la impresora U1 tenga dirección: haga clic en el icono de Wi-Fi junto a la impresora e introduzca %s",
+        "Die Drucken-Schaltfläche von OrcaSlicer bleibt grau (nur G-Code exportieren), bis das U1-Druckerprofil eine Adresse hat: Klicken Sie auf das WLAN-Symbol neben dem Drucker und geben Sie %s ein",
+        "在 U1 打印机预设有地址之前，OrcaSlicer 的“打印”按钮保持灰色（只能导出 G-code）：请点击打印机旁的 Wi-Fi 图标并输入 %s"),
+    'Filament %d was sliced for a %s nozzle; T%d has a %s nozzle': _m('O filamento %d foi fatiado para um bico %s; T%d tem um bico %s', 'El filamento %d se laminó para una boquilla %s; T%d tiene una boquilla %s', 'Filament %d wurde für eine %s-Düse geslict; T%d hat eine %s-Düse', '耗材 %d 按 %s 喷嘴切片；T%d 装的是 %s 喷嘴'),
+    'Standard': _m('Padrão', 'Estándar', 'Standard', '标准'),
+    'High Flow': _m('Alto fluxo', 'Alto flujo', 'High Flow', '高流量'),
+    'T%d has no Spoolman spool': _m('T%d não tem bobina do Spoolman', 'T%d no tiene bobina de Spoolman', 'T%d hat keine Spoolman-Spule', 'T%d 没有绑定 Spoolman 耗材盘'),
+    "the U1 didn't report T%d's pressure advance or nozzle": _m('a U1 não informou o pressure advance ou o bico de T%d', 'la U1 no informó el pressure advance o la boquilla de T%d', 'der U1 hat Pressure Advance oder Düse von T%d nicht gemeldet', 'U1 未报告 T%d 的压力提前或喷嘴'),
+    "multiACE isn't ready (off, or swapping filament)": _m('o multiACE não está pronto (desligado ou trocando filamento)', 'multiACE no está listo (apagado o cambiando filamento)', 'multiACE ist nicht bereit (aus oder beim Filamentwechsel)', 'multiACE 未就绪（未启用或正在换料）'),
+    "that filament unit can't dry": _m('essa unidade de filamento não seca', 'esa unidad de filamento no puede secar', 'diese Filament-Einheit kann nicht trocknen', '该耗材单元无法烘干'),
     "Spooler is keeping slots synced": _m(
         "O Spooler está mantendo os slots sincronizados", "Spooler mantiene las ranuras sincronizadas",
         "Spooler hält die Plätze synchron", "Spooler 正在保持槽位同步"),
@@ -167,19 +203,15 @@ MESSAGES = {
         "Ainda não há status da impressora; tente de novo em instantes.",
         "Aún no hay estado de la impresora; inténtelo de nuevo en un momento.",
         "Noch kein Druckerstatus; versuchen Sie es gleich noch einmal.", "尚无打印机状态；请稍后再试。"),
-    "Couldn't update the project filaments: %s": _m(
-        "Não foi possível atualizar os filamentos do projeto: %s",
-        "No se pudieron actualizar los filamentos del proyecto: %s",
-        "Die Filamente des Projekts konnten nicht aktualisiert werden: %s", "无法更新项目耗材丝：%s"),
+    "Couldn't update the project filaments": _m(
+        "Não foi possível atualizar os filamentos do projeto",
+        "No se pudieron actualizar los filamentos del proyecto",
+        "Die Filamente des Projekts konnten nicht aktualisiert werden", "无法更新项目耗材丝"),
     "Another preset update is running; try again in a moment.": _m(
         "Outra atualização de perfil está em andamento; tente de novo em instantes.",
         "Hay otra actualización de perfil en curso; inténtelo de nuevo en un momento.",
         "Eine andere Profiländerung läuft noch; versuchen Sie es gleich noch einmal.",
         "另一项预设更新正在进行；请稍后再试。"),
-    "Project filaments %s": _m("Filamentos do projeto %s", "Filamentos del proyecto %s", "Projektfilamente %s", "项目耗材丝：%s"),
-    "unchanged": _m("sem alterações", "sin cambios", "unverändert", "未更改"),
-    ". Problems: %s": _m(". Problemas: %s", ". Problemas: %s", ". Probleme: %s", "。问题：%s"),
-    "filament %d: %s": _m("filamento %d: %s", "filamento %d: %s", "Filament %d: %s", "耗材丝 %d：%s"),
     "T%d: no compatible user preset \"%s\" in OrcaSlicer, so the usual preset is used": _m(
         "T%d: não há perfil de usuário compatível “%s” no OrcaSlicer, então foi usado o perfil de sempre",
         "T%d: no hay ningún perfil de usuario compatible «%s» en OrcaSlicer, así que se usa el perfil habitual",
@@ -203,11 +235,14 @@ MESSAGES = {
                                                        "OrcaSlicer no respondió a tiempo; inténtelo de nuevo",
                                                        "OrcaSlicer hat nicht rechtzeitig geantwortet; versuchen Sie es erneut",
                                                        "OrcaSlicer 未及时响应；请重试"),
+    "Works only in the U1 Control tab.": _m("Funciona só na aba U1 Control.", "Solo funciona en la pestaña U1 Control.",
+                                            "Funktioniert nur im Tab U1 Control.", "仅在 U1 Control 标签页中可用。"),
     "U1 at %s (official firmware %s)": _m("U1 em %s (firmware oficial %s)", "U1 en %s (firmware oficial %s)",
                                           "U1 unter %s (offizielle Firmware %s)", "U1 位于 %s（官方固件 %s）"),
     "U1 at %s (Extended Firmware %s)": _m("U1 em %s (Extended Firmware %s)", "U1 en %s (Extended Firmware %s)",
                                           "U1 unter %s (Extended Firmware %s)", "U1 位于 %s（Extended Firmware %s）"),
     "empty": _m("vazia", "vacío", "leer", "空"),
+    "not named": _m("sem nome", "sin nombre", "ohne Namen", "未命名"),
     "Select a Snapmaker U1 printer first.": _m(
         "Selecione primeiro uma impressora Snapmaker U1.", "Seleccione primero una impresora Snapmaker U1.",
         "Wählen Sie zuerst einen Snapmaker-U1-Drucker.", "请先选择一台 Snapmaker U1 打印机。"),
@@ -255,30 +290,30 @@ MESSAGES = {
         "la pantalla remota está apagada: active Remote Screen en Ajustes > Firmware",
         "der Remote-Bildschirm ist aus: Schalten Sie Remote Screen unter Einstellungen > Firmware ein",
         "远程屏幕已关闭：请在 设置 > 固件 中开启 Remote Screen"),
-    "T%d now uses Spoolman spool #%d (%s %s)": _m(
-        "T%d agora usa a bobina #%d do Spoolman (%s %s)", "T%d usa ahora la bobina #%d de Spoolman (%s %s)",
-        "T%d verwendet jetzt die Spoolman-Spule #%d (%s %s)", "T%d 现在使用 Spoolman 料盘 #%d（%s %s）"),
-    "T%d now shows that filament, but Spoolman did not record spool #%d on T%d (%s); links reloaded from Spoolman": _m(
-        "T%d já mostra esse filamento, mas o Spoolman não registrou a bobina #%d em T%d (%s); vínculos recarregados "
+    "T%d now uses Spoolman spool %s": _m(
+        "T%d agora usa a bobina %s do Spoolman", "T%d usa ahora la bobina %s de Spoolman",
+        "T%d verwendet jetzt die Spoolman-Spule %s", "T%d 现在使用 Spoolman 料盘 %s"),
+    "T%d now shows that filament, but Spoolman did not record spool %s on T%d (%s); links reloaded from Spoolman": _m(
+        "T%d já mostra esse filamento, mas o Spoolman não registrou a bobina %s em T%d (%s); vínculos recarregados "
         "do Spoolman",
-        "T%d ya muestra ese filamento, pero Spoolman no registró la bobina #%d en T%d (%s); asignaciones recargadas "
+        "T%d ya muestra ese filamento, pero Spoolman no registró la bobina %s en T%d (%s); asignaciones recargadas "
         "desde Spoolman",
-        "T%d zeigt dieses Filament jetzt an, aber Spoolman hat die Spule #%d an T%d nicht eingetragen (%s); "
+        "T%d zeigt dieses Filament jetzt an, aber Spoolman hat die Spule %s an T%d nicht eingetragen (%s); "
         "Zuweisungen wurden aus Spoolman neu geladen",
-        "T%d 已显示该耗材丝，但 Spoolman 未记录料盘 #%d 在 T%d 上（%s）；已从 Spoolman 重新加载绑定"),
-    "Spoolman did not record spool #%d on T%d (%s); links reloaded from Spoolman": _m(
-        "O Spoolman não registrou a bobina #%d em T%d (%s); vínculos recarregados do Spoolman",
-        "Spoolman no registró la bobina #%d en T%d (%s); asignaciones recargadas desde Spoolman",
-        "Spoolman hat die Spule #%d an T%d nicht eingetragen (%s); Zuweisungen wurden aus Spoolman neu geladen",
-        "Spoolman 未记录料盘 #%d 在 T%d 上（%s）；已从 Spoolman 重新加载绑定"),
-    "spool #%d is linked to T%d, but spool #%d still lists T%d in Spoolman (%s); clear its location there": _m(
-        "a bobina #%d está vinculada a T%d, mas a bobina #%d ainda aparece em T%d no Spoolman (%s); "
+        "T%d 已显示该耗材丝，但 Spoolman 未记录料盘 %s 在 T%d 上（%s）；已从 Spoolman 重新加载绑定"),
+    "Spoolman did not record spool %s on T%d (%s); links reloaded from Spoolman": _m(
+        "O Spoolman não registrou a bobina %s em T%d (%s); vínculos recarregados do Spoolman",
+        "Spoolman no registró la bobina %s en T%d (%s); asignaciones recargadas desde Spoolman",
+        "Spoolman hat die Spule %s an T%d nicht eingetragen (%s); Zuweisungen wurden aus Spoolman neu geladen",
+        "Spoolman 未记录料盘 %s 在 T%d 上（%s）；已从 Spoolman 重新加载绑定"),
+    "spool %s is linked to T%d, but spool %s still lists T%d in Spoolman (%s); clear its location there": _m(
+        "a bobina %s está vinculada a T%d, mas a bobina %s ainda aparece em T%d no Spoolman (%s); "
         "limpe a localização dela lá",
-        "la bobina #%d está asignada a T%d, pero la bobina #%d sigue figurando en T%d en Spoolman (%s); "
+        "la bobina %s está asignada a T%d, pero la bobina %s sigue figurando en T%d en Spoolman (%s); "
         "borre allí su ubicación",
-        "Spule #%d ist T%d zugewiesen, aber Spule #%d steht in Spoolman noch auf T%d (%s); "
+        "Spule %s ist T%d zugewiesen, aber Spule %s steht in Spoolman noch auf T%d (%s); "
         "löschen Sie dort ihren Lagerort",
-        "料盘 #%d 已绑定到 T%d，但料盘 #%d 在 Spoolman 中仍显示在 T%d（%s）；请在那里清除它的位置"),
+        "料盘 %s 已绑定到 T%d，但料盘 %s 在 Spoolman 中仍显示在 T%d（%s）；请在那里清除它的位置"),
     "empty command": _m("comando vazio", "comando vacío", "leerer Befehl", "命令为空"),
     "printer replies unavailable (%s)": _m(
         "respostas da impressora indisponíveis (%s)", "respuestas de la impresora no disponibles (%s)",
@@ -306,12 +341,19 @@ MESSAGES = {
     "nothing to change": _m("nada a alterar", "nada que cambiar", "nichts zu ändern", "没有可更改的内容"),
     "touch outside the screen": _m("toque fora da tela", "el toque está fuera de la pantalla",
                                    "Berührung außerhalb des Bildschirms", "点击位置超出屏幕"),
+    "T%d is not on the carriage": _m("T%d não está no carro", "T%d no está en el carro", "T%d ist nicht auf dem Schlitten", "T%d 不在滑车上"),
     "the U1 is busy (%s)": _m("a U1 está ocupada (%s)", "la U1 está ocupada (%s)", "der U1 ist beschäftigt (%s)", "U1 正忙（%s）"),
     "unknown calibration": _m("calibração desconhecida", "calibración desconocida", "unbekannte Kalibrierung", "未知的校准"),
     "bad action": _m("ação inválida", "acción no válida", "ungültige Aktion", "操作无效"),
     "bad toolhead": _m("cabeça inválida", "cabezal no válido", "ungültiger Werkzeugkopf", "工具头无效"),
-    "spool #%s not found": _m("bobina #%s não encontrada", "no se encontró la bobina #%s",
-                              "Spule #%s nicht gefunden", "找不到料盘 #%s"),
+    "no toolhead chosen": _m("nenhuma cabeça escolhida", "ningún cabezal elegido", "kein Werkzeugkopf gewählt", "未选择工具头"),
+    "%s out of range (0 to %d)": _m("%s fora do intervalo (0 a %d)", "%s fuera de rango (0 a %d)",
+                                    "%s außerhalb des Bereichs (0 bis %d)", "%s 超出范围（0 至 %d）"),
+    "the U1 has no such fan (%s)": _m("a U1 não tem esse ventilador (%s)", "la U1 no tiene ese ventilador (%s)",
+                                      "der U1 hat diesen Lüfter nicht (%s)", "U1 没有这个风扇（%s）"),
+    "unknown fan %r": _m("ventilador desconhecido: %r", "ventilador desconocido: %r", "unbekannter Lüfter: %r", "未知的风扇：%r"),
+    "spool not found": _m("bobina não encontrada", "no se encontró la bobina",
+                              "Spule nicht gefunden", "找不到料盘"),
     "this needs the U1 Extended Firmware (with Advanced Mode on)": _m(
         "isto precisa do U1 Extended Firmware (com o Advanced Mode ligado)",
         "esto requiere el U1 Extended Firmware (con Advanced Mode activado)",
@@ -347,13 +389,63 @@ MESSAGES = {
                                         "die Druckeradresse %r ist nicht lesbar", "无法识别打印机地址 %r"),
     "printer response too large": _m("resposta da impressora grande demais", "respuesta de la impresora demasiado grande",
                                      "Antwort des Druckers zu groß", "打印机的应答过大"),
+    "%s is larger than %s; nothing was saved": _m("%s é maior que %s; nada foi salvo", "%s supera los %s; no se guardó nada",
+                                                  "%s ist größer als %s; nichts wurde gespeichert", "%s 大于 %s；未保存任何内容"),
     "the printer sent a broken answer (%s)": _m(
         "a impressora enviou uma resposta corrompida (%s)", "la impresora envió una respuesta dañada (%s)",
         "der Drucker hat eine fehlerhafte Antwort gesendet (%s)", "打印机发来的应答已损坏（%s）"),
-    "download failed (%s)": _m("o download falhou (%s)", "la descarga falló (%s)", "Herunterladen fehlgeschlagen (%s)", "下载失败（%s）"),
-    "upload failed (%s)": _m("o envio falhou (%s)", "la subida falló (%s)", "Hochladen fehlgeschlagen (%s)", "上传失败（%s）"),
-    "can't reach the U1 at %s": _m("não foi possível alcançar a U1 em %s", "no se puede conectar con la U1 en %s",
-                                   "der U1 ist unter %s nicht erreichbar", "无法连接位于 %s 的 U1"),
+    "download incomplete: %d of %s bytes": _m("download incompleto: %d de %s bytes", "descarga incompleta: %d de %s bytes",
+                                              "Download unvollständig: %d von %s Bytes", "下载不完整：%d / %s 字节"),
+    "Saved as %s: another printer already uses the name %s": _m(
+        "Salva como %s: outra impressora já usa o nome %s", "Guardada como %s: otra impresora ya usa el nombre %s",
+        "Als %s gespeichert: ein anderer Drucker verwendet bereits den Namen %s", "已保存为 %s：另一台打印机已在使用名称 %s"),
+    "%s wasn't added: that address is already in the list": _m(
+        "%s não foi adicionada: esse endereço já está na lista", "%s no se añadió: esa dirección ya está en la lista",
+        "%s wurde nicht hinzugefügt: diese Adresse ist bereits in der Liste", "%s 未添加：该地址已在列表中"),
+    "That printer is no longer in the list. Reopen Settings and try again": _m(
+        "Essa impressora não está mais na lista. Reabra as Configurações e tente de novo", "Esa impresora ya no está en la lista. Vuelva a abrir Ajustes e inténtelo de nuevo",
+        "Dieser Drucker ist nicht mehr in der Liste. Öffnen Sie die Einstellungen erneut und versuchen Sie es noch einmal", "该打印机已不在列表中。请重新打开设置后再试"),
+    "Type the printer's IP address or network name": _m(
+        "Digite o endereço IP ou o nome de rede da impressora", "Escriba la dirección IP o el nombre de red de la impresora",
+        "Geben Sie die IP-Adresse oder den Netzwerknamen des Druckers ein", "请输入打印机的 IP 地址或网络名称"),
+    "Another saved printer already has that address": _m(
+        "Outra impressora salva já tem esse endereço", "Otra impresora guardada ya tiene esa dirección",
+        "Ein anderer gespeicherter Drucker hat bereits diese Adresse", "另一台已保存的打印机已使用该地址"),
+    "Another saved printer already has that name": _m(
+        "Outra impressora salva já tem esse nome", "Otra impresora guardada ya tiene ese nombre",
+        "Ein anderer gespeicherter Drucker hat bereits diesen Namen", "另一台已保存的打印机已使用该名称"),
+    "the spool": _m("a bobina", "la bobina", "die Spule", "料盘"),
+    "download failed: %s": _m("o download falhou: %s", "la descarga falló: %s", "Herunterladen fehlgeschlagen: %s", "下载失败：%s"),
+    "upload failed: %s": _m("o envio falhou: %s", "la subida falló: %s", "Hochladen fehlgeschlagen: %s", "上传失败：%s"),
+    "another device answers at the printer address. Check the address": _m(
+        "outro aparelho responde no endereço da impressora. Confira o endereço",
+        "otro dispositivo responde en la dirección de la impresora. Revise la dirección",
+        "unter der Druckeradresse antwortet ein anderes Gerät. Prüfen Sie die Adresse",
+        "打印机地址上应答的是另一台设备。请检查地址"),
+    "the printer address wasn't found on the network. Check the address": _m(
+        "o endereço da impressora não foi encontrado na rede. Confira o endereço",
+        "la dirección de la impresora no se encontró en la red. Revise la dirección",
+        "die Druckeradresse wurde im Netzwerk nicht gefunden. Prüfen Sie die Adresse",
+        "在网络中找不到打印机地址。请检查地址"),
+    "the connection was refused. Check the address, or wait until the printer has started": _m(
+        "a conexão foi recusada. Confira o endereço ou espere a impressora terminar de ligar",
+        "se rechazó la conexión. Revise la dirección o espere a que la impresora termine de arrancar",
+        "die Verbindung wurde abgelehnt. Prüfen Sie die Adresse oder warten Sie, bis der Drucker gestartet ist",
+        "连接被拒绝。请检查地址，或等待打印机启动完成"),
+    "the connection timed out. Check that the printer is on and on the same network": _m(
+        "a conexão expirou. Confira se a impressora está ligada e na mesma rede",
+        "se agotó el tiempo de conexión. Compruebe que la impresora esté encendida y en la misma red",
+        "die Verbindung hat das Zeitlimit überschritten. Prüfen Sie, ob der Drucker eingeschaltet und im selben Netzwerk ist",
+        "连接超时。请确认打印机已开机并在同一网络中"),
+    "the connection failed. Check that the printer is on and on the same network": _m(
+        "a conexão falhou. Confira se a impressora está ligada e na mesma rede",
+        "la conexión falló. Compruebe que la impresora esté encendida y en la misma red",
+        "die Verbindung ist fehlgeschlagen. Prüfen Sie, ob der Drucker eingeschaltet und im selben Netzwerk ist",
+        "连接失败。请确认打印机已开机并在同一网络中"),
+    "waiting for your answer to OrcaSlicer's network permission for %s": _m("aguardando sua resposta ao pedido de permissão de rede do OrcaSlicer para %s",
+             "esperando tu respuesta al permiso de red de OrcaSlicer para %s",
+             "warte auf deine Antwort zur Netzwerkberechtigung von OrcaSlicer für %s",
+             "正在等待你对 OrcaSlicer 网络权限（%s）的答复"),
     "websocket calls need plain http": _m(
         "chamadas por websocket precisam de http simples", "las llamadas por websocket necesitan http sin cifrar",
         "WebSocket-Aufrufe benötigen unverschlüsseltes http", "WebSocket 调用需要使用普通 http"),
@@ -444,14 +536,20 @@ MESSAGES = {
         "Spoolman no está configurado: defina su URL en los ajustes de u1control",
         "Spoolman ist nicht eingerichtet: Tragen Sie die URL in den Einstellungen von u1control ein",
         "未配置 Spoolman：请在 u1control 的设置中填写其 URL"),
-    "Spoolman said HTTP %d": _m("o Spoolman respondeu HTTP %d", "Spoolman respondió HTTP %d",
-                                "Spoolman meldet HTTP %d", "Spoolman 返回 HTTP %d"),
-    "can't reach Spoolman at %s (%s)": _m(
-        "não foi possível alcançar o Spoolman em %s (%s)", "no se puede conectar con Spoolman en %s (%s)",
-        "Spoolman ist unter %s nicht erreichbar (%s)", "无法连接位于 %s 的 Spoolman（%s）"),
-    "%s didn't answer like Spoolman (%s)": _m(
-        "%s não respondeu como o Spoolman (%s)", "%s no respondió como Spoolman (%s)",
-        "%s hat nicht wie Spoolman geantwortet (%s)", "%s 的应答不像 Spoolman（%s）"),
+    "another service answers at Spoolman's address": _m(
+        "outro serviço responde no endereço do Spoolman", "otro servicio responde en la dirección de Spoolman",
+        "unter der Adresse von Spoolman antwortet ein anderer Dienst", "Spoolman 的地址上应答的是另一个服务"),
+    "Spoolman's address wasn't found on the network": _m(
+        "o endereço do Spoolman não foi encontrado na rede", "la dirección de Spoolman no se encontró en la red",
+        "die Adresse von Spoolman wurde im Netzwerk nicht gefunden", "在网络中找不到 Spoolman 的地址"),
+    "Spoolman refused the connection": _m("o Spoolman recusou a conexão", "Spoolman rechazó la conexión",
+                                          "Spoolman hat die Verbindung abgelehnt", "Spoolman 拒绝了连接"),
+    "Spoolman didn't answer in time": _m("o Spoolman não respondeu a tempo", "Spoolman no respondió a tiempo",
+                                         "Spoolman hat nicht rechtzeitig geantwortet", "Spoolman 未及时应答"),
+    "Spoolman turned the request down": _m("o Spoolman recusou o pedido", "Spoolman rechazó la solicitud",
+                                           "Spoolman hat die Anfrage abgelehnt", "Spoolman 拒绝了该请求"),
+    "can't reach Spoolman": _m("não foi possível alcançar o Spoolman", "no se puede conectar con Spoolman",
+                               "Spoolman ist nicht erreichbar", "无法连接 Spoolman"),
     "Spooler's stock list changed since this one was shown; nothing was written. Pick the spool again.": _m(
         "A lista de estoque do Spooler mudou desde que esta foi mostrada; nada foi gravado. Escolha a bobina de novo.",
         "La lista de inventario de Spooler cambió desde que se mostró esta; no se escribió nada. Elija la bobina de nuevo.",
@@ -459,11 +557,11 @@ MESSAGES = {
         "Wählen Sie die Spule erneut.",
         "此列表显示之后 Spooler 的库存列表已更改；未写入任何内容。请重新选择料盘。"),
     "no spool chosen": _m("nenhuma bobina escolhida", "no se eligió ninguna bobina", "keine Spule gewählt", "未选择料盘"),
-    "Spool #%d is no longer in Spooler's stock list; nothing was written.": _m(
-        "A bobina #%d não está mais na lista de estoque do Spooler; nada foi gravado.",
-        "La bobina #%d ya no está en la lista de inventario de Spooler; no se escribió nada.",
-        "Spule #%d steht nicht mehr in der Bestandsliste von Spooler; es wurde nichts geschrieben.",
-        "料盘 #%d 已不在 Spooler 的库存列表中；未写入任何内容。"),
+    "That spool is no longer in Spooler's stock list; nothing was written.": _m(
+        "Essa bobina não está mais na lista de estoque do Spooler; nada foi gravado.",
+        "Esa bobina ya no está en la lista de inventario de Spooler; no se escribió nada.",
+        "Diese Spule steht nicht mehr in der Bestandsliste von Spooler; es wurde nichts geschrieben.",
+        "该料盘已不在 Spooler 的库存列表中；未写入任何内容。"),
     "U1 Control's Spoolman (%s) isn't the one Spooler uses (%s); nothing was written. "
     "Set the same Spoolman address in both.": _m(
         "O Spoolman do U1 Control (%s) não é o que o Spooler usa (%s); nada foi gravado. "
@@ -473,24 +571,24 @@ MESSAGES = {
         "Das Spoolman von U1 Control (%s) ist nicht das von Spooler (%s); es wurde nichts geschrieben. "
         "Tragen Sie in beiden dieselbe Spoolman-Adresse ein.",
         "U1 Control 使用的 Spoolman（%s）与 Spooler 使用的（%s）不同；未写入任何内容。请在两者中设置相同的 Spoolman 地址。"),
-    "Spool #%d isn't in the Spoolman U1 Control reaches; nothing was written. "
+    "Spool %s isn't in the Spoolman U1 Control reaches; nothing was written. "
     "Do both plugins use the same Spoolman?": _m(
-        "A bobina #%d não está no Spoolman que o U1 Control alcança; nada foi gravado. "
+        "A bobina %s não está no Spoolman que o U1 Control alcança; nada foi gravado. "
         "Os dois plugins usam o mesmo Spoolman?",
-        "La bobina #%d no está en el Spoolman al que llega U1 Control; no se escribió nada. "
+        "La bobina %s no está en el Spoolman al que llega U1 Control; no se escribió nada. "
         "¿Usan ambos plugins el mismo Spoolman?",
-        "Spule #%d ist nicht in dem Spoolman, das U1 Control erreicht; es wurde nichts geschrieben. "
+        "Spule %s ist nicht in dem Spoolman, das U1 Control erreicht; es wurde nichts geschrieben. "
         "Verwenden beide Plugins dasselbe Spoolman?",
-        "U1 Control 连接的 Spoolman 中没有料盘 #%d；未写入任何内容。两个插件使用的是同一个 Spoolman 吗？"),
-    "Spool #%d holds another filament in the Spoolman U1 Control reaches than in Spooler's list; nothing was "
+        "U1 Control 连接的 Spoolman 中没有料盘 %s；未写入任何内容。两个插件使用的是同一个 Spoolman 吗？"),
+    "Spool %s holds another filament in the Spoolman U1 Control reaches than in Spooler's list; nothing was "
     "written. Do both plugins use the same Spoolman?": _m(
-        "A bobina #%d tem outro filamento no Spoolman que o U1 Control alcança do que na lista do Spooler; nada foi "
+        "A bobina %s tem outro filamento no Spoolman que o U1 Control alcança do que na lista do Spooler; nada foi "
         "gravado. Os dois plugins usam o mesmo Spoolman?",
-        "La bobina #%d tiene otro filamento en el Spoolman al que llega U1 Control que en la lista de Spooler; no se "
+        "La bobina %s tiene otro filamento en el Spoolman al que llega U1 Control que en la lista de Spooler; no se "
         "escribió nada. ¿Usan ambos plugins el mismo Spoolman?",
-        "Spule #%d hat in dem Spoolman, das U1 Control erreicht, ein anderes Filament als in der Liste von Spooler; "
+        "Spule %s hat in dem Spoolman, das U1 Control erreicht, ein anderes Filament als in der Liste von Spooler; "
         "es wurde nichts geschrieben. Verwenden beide Plugins dasselbe Spoolman?",
-        "料盘 #%d 在 U1 Control 连接的 Spoolman 中的耗材丝与 Spooler 列表中的不同；未写入任何内容。"
+        "料盘 %s 在 U1 Control 连接的 Spoolman 中的耗材丝与 Spooler 列表中的不同；未写入任何内容。"
         "两个插件使用的是同一个 Spoolman 吗？"),
     "Spooler is running in this OrcaSlicer.": _m(
         "O Spooler está em execução neste OrcaSlicer.", "Spooler se está ejecutando en este OrcaSlicer.",
@@ -579,9 +677,6 @@ MESSAGES = {
         "das Druckprotokoll war %s; es wurde als %s aufbewahrt und nicht verwendet. Prüfen Sie in Spoolman die "
         "Drucke, die inzwischen fertig wurden.",
         "打印记录%s；已另存为 %s，未使用。请在 Spoolman 中检查此期间完成的打印。"),
-    "OrcaSlicer closed while this was being recorded": _m(
-        "o OrcaSlicer fechou enquanto isto era lançado", "OrcaSlicer se cerró mientras esto se registraba",
-        "OrcaSlicer wurde geschlossen, während dies eingetragen wurde", "记录此项时 OrcaSlicer 已关闭"),
     "can't save the print ledger (%s); pending prints won't survive a restart": _m(
         "não consegue salvar o registro de impressões (%s); as impressões pendentes não sobrevivem a um reinício",
         "no se puede guardar el registro de impresiones (%s); las impresiones pendientes no sobrevivirán a un reinicio",
@@ -596,14 +691,6 @@ MESSAGES = {
     "Spoolman usage for %s not recorded: %s": _m(
         "Consumo de %s não lançado no Spoolman: %s", "Uso de %s no registrado en Spoolman: %s",
         "Verbrauch für %s nicht in Spoolman eingetragen: %s", "%s 的用量未记入 Spoolman：%s"),
-    "printing before OrcaSlicer closed; how it ended wasn't seen": _m(
-        "estava imprimindo antes de o OrcaSlicer fechar; não se viu como terminou",
-        "se estaba imprimiendo antes de cerrarse OrcaSlicer; no se vio cómo terminó",
-        "wurde noch gedruckt, als OrcaSlicer geschlossen wurde; das Ende wurde nicht beobachtet",
-        "OrcaSlicer 关闭前正在打印；未看到其结果"),
-    "finished without being seen printing": _m(
-        "terminou sem ter sido vista imprimindo", "terminó sin que se la viera imprimiendo",
-        "wurde fertig, ohne beim Drucken beobachtet worden zu sein", "已完成，但未曾看到它在打印"),
     "%s was printing before OrcaSlicer closed and u1control didn't see how it ended, so its filament use was not "
     "recorded. Check Spoolman.": _m(
         "%s estava imprimindo antes de o OrcaSlicer fechar e o u1control não viu como terminou, então o consumo de "
@@ -638,15 +725,15 @@ MESSAGES = {
     "Spoolman usage for %s waits: %s.": _m(
         "O lançamento de %s no Spoolman aguarda: %s.", "El registro de %s en Spoolman espera: %s.",
         "Der Spoolman-Eintrag für %s wartet: %s.", "%s 的 Spoolman 用量正在等待：%s。"),
-    "Spoolman may not have recorded %s g on spool #%d (T%d): %s. Check spool #%d before adding it by hand; "
+    "Spoolman may not have recorded %s g on %s (T%d): %s. Check that spool before adding it by hand; "
     "u1control won't repeat it.": _m(
-        "O Spoolman pode não ter lançado %s g na bobina #%d (T%d): %s. Confira a bobina #%d antes de lançar à mão; "
+        "O Spoolman pode não ter lançado %s g em %s (T%d): %s. Confira essa bobina antes de lançar à mão; "
         "o u1control não vai repetir.",
-        "Puede que Spoolman no haya registrado %s g en la bobina #%d (T%d): %s. Compruebe la bobina #%d antes de "
+        "Puede que Spoolman no haya registrado %s g en %s (T%d): %s. Compruebe esa bobina antes de "
         "añadirlo a mano; u1control no lo repetirá.",
-        "Spoolman hat %s g auf Spule #%d (T%d) möglicherweise nicht eingetragen: %s. Prüfen Sie Spule #%d, bevor "
+        "Spoolman hat %s g auf %s (T%d) möglicherweise nicht eingetragen: %s. Prüfen Sie diese Spule, bevor "
         "Sie es von Hand nachtragen; u1control wiederholt es nicht.",
-        "Spoolman 可能没有记录这 %s g（料盘 #%d，T%d）：%s。手动补记前请先检查料盘 #%d；u1control 不会重复记录。"),
+        "Spoolman 可能没有记录这 %s g（%s，T%d）：%s。手动补记前请先检查这个料盘；u1control 不会重复记录。"),
     "Spoolman updated with this print's filament use": _m(
         "Spoolman atualizado com o consumo de filamento desta impressão",
         "Spoolman actualizado con el uso de filamento de esta impresión",
@@ -660,6 +747,265 @@ MESSAGES = {
         "ainda não dá para saber se a impressora usa o Extended Firmware",
         "aún no se puede saber si la impresora usa el Extended Firmware",
         "noch ist unklar, ob auf dem Drucker die Extended Firmware läuft", "尚无法判断打印机是否运行 Extended Firmware"),
+    # ------------------------------------------------------------ print bridge (several U1s without printer agents)
+    "OrcaSlicer's upload was not understood; send it again": _m(
+        'o envio do OrcaSlicer não foi entendido; envie de novo',
+        'no se entendió el envío de OrcaSlicer; envíelo de nuevo',
+        'der Upload von OrcaSlicer wurde nicht verstanden; senden Sie erneut',
+        '无法识别 OrcaSlicer 的上传；请重新发送'),
+    'the U1 printer preset does not point at U1 Control: select the U1 printer again, then send again': _m(
+        'o perfil de impressora da U1 não aponta para o U1 Control: selecione a impressora U1 de novo e envie outra vez',
+        'el perfil de impresora de la U1 no apunta a U1 Control: vuelva a seleccionar la impresora U1 y envíe de nuevo',
+        'das U1-Druckerprofil verweist nicht auf U1 Control: wählen Sie den U1-Drucker erneut und senden Sie noch einmal',
+        'U1 打印机预设未指向 U1 Control：请重新选择 U1 打印机，然后再次发送'),
+    'the file is too large to send': _m(
+        'o arquivo é grande demais para enviar',
+        'el archivo es demasiado grande para enviarlo',
+        'die Datei ist zu groß zum Senden',
+        '文件太大，无法发送'),
+    'requests from web pages are not accepted': _m(
+        'pedidos de páginas web não são aceitos',
+        'no se aceptan peticiones de páginas web',
+        'Anfragen von Webseiten werden nicht angenommen',
+        '不接受来自网页的请求'),
+    "U1 Control can't read the print bridge's key right now; send again in a moment": _m(
+        "o U1 Control não consegue ler a chave da ponte de impressão agora; envie de novo daqui a pouco",
+        "U1 Control no puede leer ahora la clave del puente de impresión; envíe de nuevo en un momento",
+        "U1 Control kann den Schlüssel der Druckbrücke gerade nicht lesen; senden Sie gleich erneut",
+        "U1 Control 暂时无法读取打印桥的密钥；请稍后再次发送"),
+    "too many wrong API keys; U1 Control waits a minute: select the U1 printer again, then send again": _m(
+        "chaves de API erradas demais; o U1 Control espera um minuto: escolha a impressora U1 de novo e envie de novo",
+        "demasiadas claves de API incorrectas; U1 Control espera un minuto: vuelva a elegir la impresora U1 y envíe de nuevo",
+        "zu viele falsche API-Schlüssel; U1 Control wartet eine Minute: wählen Sie den U1-Drucker erneut und senden Sie erneut",
+        "错误的 API 密钥过多；U1 Control 将等待一分钟：请重新选择 U1 打印机，然后再次发送"),
+    'too many uploads at once; wait a minute and send again': _m(
+        'envios demais de uma vez; espere um minuto e envie de novo',
+        'demasiados envíos a la vez; espere un minuto y envíe de nuevo',
+        'zu viele Uploads auf einmal; warten Sie eine Minute und senden Sie erneut',
+        '同时上传过多；请等一分钟再发送'),
+    "U1 Control's print bridge is not running (%s), so Print and Send can't reach the U1; restart OrcaSlicer and allow its network access": _m(
+        "a ponte de impressão do U1 Control não está rodando (%s), então Imprimir e Enviar não chegam à U1; reinicie o OrcaSlicer e permita o acesso à rede",
+        "el puente de impresión de U1 Control no está funcionando (%s), así que Imprimir y Enviar no llegan a la U1; reinicie OrcaSlicer y permita el acceso a la red",
+        "die Druckbrücke von U1 Control läuft nicht (%s), daher erreichen Drucken und Senden den U1 nicht; starten Sie OrcaSlicer neu und erlauben Sie den Netzwerkzugriff",
+        "U1 Control 的打印桥未运行（%s），打印和发送无法到达 U1；请重启 OrcaSlicer 并允许其网络访问"),
+    'sending failed; the OrcaSlicer log says why': _m(
+        'o envio falhou; o log do OrcaSlicer diz por quê',
+        'el envío falló; el registro de OrcaSlicer dice por qué',
+        'das Senden ist fehlgeschlagen; das OrcaSlicer-Protokoll nennt den Grund',
+        '发送失败；原因见 OrcaSlicer 日志'),
+    '%s now sends through U1 Control, so Print and Send go to the U1 you pick in the print setup; save the preset to keep it': _m(
+        '%s agora envia pelo U1 Control, então Imprimir e Enviar vão para a U1 que você escolher no preparo da impressão; salve o perfil para manter',
+        '%s ahora envía a través de U1 Control, así que Imprimir y Enviar van a la U1 que elija en la preparación de la impresión; guarde el perfil para conservarlo',
+        '%s sendet jetzt über U1 Control, daher gehen Drucken und Senden an den U1, den Sie in der Druckvorbereitung wählen; speichern Sie das Profil, um es zu behalten',
+        '%s 现在通过 U1 Control 发送，打印和发送会送到您在打印准备中选择的 U1；保存预设以保留此设置'),
+    '%s sends straight to your U1 again; save the preset to keep it': _m(
+        '%s volta a enviar direto para a sua U1; salve o perfil para manter',
+        '%s vuelve a enviar directamente a su U1; guarde el perfil para conservarlo',
+        '%s sendet wieder direkt an Ihren U1; speichern Sie das Profil, um es zu behalten',
+        '%s 重新直接发送到您的 U1；保存预设以保留此设置'),
+    "To send to any of your U1s from OrcaSlicer, save a copy of the U1 printer preset and select it: U1 Control leaves OrcaSlicer's own presets as they are": _m(
+        'Para enviar a qualquer uma das suas U1 pelo OrcaSlicer, salve uma cópia do perfil de impressora da U1 e selecione-a: o U1 Control não altera os perfis do próprio OrcaSlicer',
+        'Para enviar a cualquiera de sus U1 desde OrcaSlicer, guarde una copia del perfil de impresora de la U1 y selecciónela: U1 Control no cambia los perfiles propios de OrcaSlicer',
+        'Um aus OrcaSlicer an jeden Ihrer U1 zu senden, speichern Sie eine Kopie des U1-Druckerprofils und wählen Sie sie aus: U1 Control lässt die eigenen Profile von OrcaSlicer unverändert',
+        '要从 OrcaSlicer 发送到任意一台 U1，请保存 U1 打印机预设的副本并选择它：U1 Control 不会改动 OrcaSlicer 自带的预设'),
+    'the U1 picked in the print setup is no longer in Settings > Printers; send again': _m(
+        'a U1 escolhida no preparo da impressão não está mais em Configurações > Impressoras; envie de novo',
+        'la U1 elegida en la preparación de la impresión ya no está en Ajustes > Impresoras; envíe de nuevo',
+        'der in der Druckvorbereitung gewählte U1 ist nicht mehr unter Einstellungen > Drucker; senden Sie erneut',
+        '打印准备中选择的 U1 已不在 设置 > 打印机 中；请重新发送'),
+    "%s is busy (%s): the file is sent and nothing is started; print it from Files when it is free": _m(
+        "%s está ocupada (%s): o arquivo foi enviado e nada foi iniciado; imprima-o em Arquivos quando ela estiver livre",
+        "%s está ocupada (%s): el archivo se envió y no se inició nada; imprímalo desde Archivos cuando esté libre",
+        "%s ist beschäftigt (%s): Die Datei wurde gesendet, nichts wurde gestartet; drucken Sie sie unter Dateien, sobald er frei ist",
+        "%s 正忙（%s）：文件已发送，未开始任何打印；空闲后可在“文件”中打印"),
+    '%s did not answer; check that it is on, then send again': _m(
+        '%s não respondeu; confira se está ligada e envie de novo',
+        '%s no respondió; compruebe que esté encendida y envíe de nuevo',
+        '%s hat nicht geantwortet; prüfen Sie, ob er eingeschaltet ist, und senden Sie erneut',
+        '%s 没有响应；请确认它已开机，然后再发送'),
+    "Settings not saved: another OrcaSlicer window is saving them. Try again.": _m(
+        "Configurações não salvas: outra janela do OrcaSlicer está salvando-as. Tente de novo.",
+        "Ajustes no guardados: otra ventana de OrcaSlicer los está guardando. Inténtalo de nuevo.",
+        "Einstellungen nicht gespeichert: Ein anderes OrcaSlicer-Fenster speichert sie gerade. Bitte erneut versuchen.",
+        "设置未保存：另一个 OrcaSlicer 窗口正在保存设置。请重试。"),
+    '%s is busy (%s): OrcaSlicer sends the file now. If you chose Print, the printer decides whether it starts it; check Files when it is free': _m(
+        '%s está ocupada (%s): o OrcaSlicer envia o arquivo agora. Se você escolheu Imprimir, a impressora decide se o inicia; confira Arquivos quando ela estiver livre',
+        '%s está ocupada (%s): OrcaSlicer envía el archivo ahora. Si eligió Imprimir, la impresora decide si lo inicia; revise Archivos cuando esté libre',
+        '%s ist beschäftigt (%s): OrcaSlicer sendet die Datei jetzt. Wenn Sie Drucken gewählt haben, entscheidet der Drucker, ob er sie startet; prüfen Sie Dateien, sobald er frei ist',
+        '%s 正忙（%s）：OrcaSlicer 现在发送文件。如果您选择了打印，是否开始由打印机决定；空闲后请查看“文件”'),
+    'another OrcaSlicer window keeps it': _m(
+        'outra janela do OrcaSlicer o mantém',
+        'otra ventana de OrcaSlicer lo mantiene',
+        'ein anderes OrcaSlicer-Fenster verwaltet es',
+        '另一个 OrcaSlicer 窗口正在使用它'),
+    # ------------------------------------------------------------ finding U1s on the network
+    'that U1 was not among the ones found; search again': _m(
+        'essa U1 não estava entre as encontradas; procure de novo',
+        'esa U1 no estaba entre las encontradas; busque de nuevo',
+        'dieser U1 war nicht unter den gefundenen; suchen Sie erneut',
+        '该 U1 不在找到的打印机中；请重新搜索'),
+    'OrcaSlicer did not allow U1 Control to reach %s': _m(
+        'o OrcaSlicer não permitiu que o U1 Control acesse %s',
+        'OrcaSlicer no permitió que U1 Control acceda a %s',
+        'OrcaSlicer hat U1 Control den Zugriff auf %s nicht erlaubt',
+        'OrcaSlicer 未允许 U1 Control 访问 %s'),
+    "OrcaSlicer did not allow U1 Control to search the network; search again to be asked again, or type the U1's address": _m(
+        'o OrcaSlicer não permitiu que o U1 Control procure na rede; procure de novo para ser perguntado outra vez, ou digite o endereço da U1',
+        'OrcaSlicer no permitió que U1 Control busque en la red; busque de nuevo para que se lo pregunte otra vez, o escriba la dirección de la U1',
+        'OrcaSlicer hat U1 Control die Suche im Netzwerk nicht erlaubt; suchen Sie erneut, um wieder gefragt zu werden, oder geben Sie die Adresse des U1 ein',
+        'OrcaSlicer 未允许 U1 Control 搜索网络；再次搜索可重新询问，或输入 U1 的地址'),
+    'the device at %s is not a Snapmaker U1': _m(
+        'o dispositivo em %s não é uma Snapmaker U1',
+        'el dispositivo en %s no es una Snapmaker U1',
+        'das Gerät unter %s ist kein Snapmaker U1',
+        '%s 处的设备不是 Snapmaker U1'),
+    "%s now sends to the U1's new network address; save the preset to keep it": _m(
+        '%s agora envia para o novo endereço de rede da U1; salve o perfil para manter',
+        '%s ahora envía a la nueva dirección de red de la U1; guarde el perfil para conservarlo',
+        '%s sendet jetzt an die neue Netzwerkadresse des U1; speichern Sie das Profil, um das beizubehalten',
+        '%s 现在发送到 U1 的新网络地址；保存预设以保留此更改'),
+    # ------------------------------------------------------------ the setup guide (guide.py, wizard window)
+    "Set up U1 Control": _m(
+        "Configurar o U1 Control",
+        "Configurar U1 Control",
+        "U1 Control einrichten",
+        "设置 U1 Control"),
+    "Welcome": _m(
+        "Boas-vindas",
+        "Bienvenida",
+        "Willkommen",
+        "欢迎"),
+    "U1 Control runs your Snapmaker U1 from OrcaSlicer over your local network: its status, camera, toolheads and files, and Print and Send from OrcaSlicer.": _m(
+        "O U1 Control opera sua Snapmaker U1 pelo OrcaSlicer na sua rede local: status, câmera, cabeças e arquivos, e Imprimir e Enviar pelo OrcaSlicer.",
+        "U1 Control maneja tu Snapmaker U1 desde OrcaSlicer por tu red local: su estado, cámara, cabezales y archivos, e Imprimir y Enviar desde OrcaSlicer.",
+        "U1 Control steuert Ihren Snapmaker U1 aus OrcaSlicer über Ihr lokales Netzwerk: Status, Kamera, Druckköpfe und Dateien, dazu Drucken und Senden aus OrcaSlicer.",
+        "U1 Control 通过局域网在 OrcaSlicer 中控制您的 Snapmaker U1：状态、摄像头、打印头和文件，以及从 OrcaSlicer 打印和发送。"),
+    "Turn the U1 on and connect it to the same network as this computer first. This takes a minute.": _m(
+        "Primeiro ligue a U1 e conecte-a à mesma rede deste computador. Leva um minuto.",
+        "Primero enciende la U1 y conéctala a la misma red que este ordenador. Lleva un minuto.",
+        "Schalten Sie den U1 zuerst ein und verbinden Sie ihn mit demselben Netzwerk wie diesen Computer. Das dauert eine Minute.",
+        "请先打开 U1，并将其连接到与这台电脑相同的网络。只需一分钟。"),
+    "Find your U1": _m(
+        "Encontre sua U1",
+        "Encuentra tu U1",
+        "Ihren U1 finden",
+        "查找您的 U1"),
+    "The U1s on this network are listed. Pick yours, or type its address.": _m(
+        "As U1 desta rede aparecem na lista. Escolha a sua ou digite o endereço dela.",
+        "Se listan las U1 de esta red. Elige la tuya o escribe su dirección.",
+        "Die U1 in diesem Netzwerk sind aufgelistet. Wählen Sie Ihren aus oder geben Sie seine Adresse ein.",
+        "下面列出了此网络中的 U1。选择您的打印机，或输入其地址。"),
+    "Printer address": _m(
+        "Endereço da impressora",
+        "Dirección de la impresora",
+        "Druckeradresse",
+        "打印机地址"),
+    "Connection": _m(
+        "Conexão",
+        "Conexión",
+        "Verbindung",
+        "连接"),
+    "U1 Control reads the U1's status and toolheads. Nothing on the printer changes.": _m(
+        "O U1 Control lê o status e as cabeças da U1. Nada muda na impressora.",
+        "U1 Control lee el estado y los cabezales de la U1. No cambia nada en la impresora.",
+        "U1 Control liest Status und Druckköpfe des U1. Am Drucker ändert sich nichts.",
+        "U1 Control 读取 U1 的状态和打印头。打印机上不会有任何更改。"),
+    "Print and Send": _m(
+        "Imprimir e Enviar",
+        "Imprimir y Enviar",
+        "Drucken und Senden",
+        "打印和发送"),
+    "OrcaSlicer's Print and Send reach the U1 through the U1 printer preset. When you select it, U1 Control fills in its address; with several U1s it sends through its print bridge, so you pick the U1 in the print setup. Save the preset then.": _m(
+        "Imprimir e Enviar do OrcaSlicer chegam à U1 pelo perfil de impressora da U1. Ao selecioná-lo, o U1 Control preenche o endereço; com várias U1, envia pela sua ponte de impressão, e você escolhe a U1 no preparo da impressão. Depois salve o perfil.",
+        "Imprimir y Enviar de OrcaSlicer llegan a la U1 a través del perfil de impresora de la U1. Al seleccionarlo, U1 Control rellena su dirección; con varias U1 envía por su puente de impresión, y eliges la U1 en la preparación de la impresión. Después guarda el perfil.",
+        "Drucken und Senden von OrcaSlicer erreichen den U1 über das U1-Druckerprofil. Wenn Sie es auswählen, trägt U1 Control seine Adresse ein; bei mehreren U1 sendet es über seine Druckbrücke, und Sie wählen den U1 in der Druckvorbereitung. Speichern Sie dann das Profil.",
+        "OrcaSlicer 的打印和发送通过 U1 打印机预设到达 U1。选择该预设时，U1 Control 会填入其地址；有多台 U1 时，它通过自己的打印桥发送，您可以在打印准备中选择 U1。然后保存预设。"),
+    "Spools": _m(
+        "Carretéis",
+        "Bobinas",
+        "Spulen",
+        "料盘"),
+    "Spooler shows your Spoolman spools and links them to the toolheads. To use Spoolman without it, set its address in U1 Control's Settings.": _m(
+        "O Spooler mostra seus carretéis do Spoolman e os vincula às cabeças. Para usar o Spoolman sem ele, defina o endereço nas Configurações do U1 Control.",
+        "Spooler muestra tus bobinas de Spoolman y las vincula a los cabezales. Para usar Spoolman sin él, pon su dirección en los Ajustes de U1 Control.",
+        "Spooler zeigt Ihre Spoolman-Spulen und verknüpft sie mit den Druckköpfen. Um Spoolman ohne ihn zu nutzen, tragen Sie seine Adresse in den Einstellungen von U1 Control ein.",
+        "Spooler 显示您的 Spoolman 料盘并将其关联到打印头。若不使用它而直接使用 Spoolman，请在 U1 Control 的设置中填写其地址。"),
+    "All set": _m(
+        "Tudo pronto",
+        "Todo listo",
+        "Alles bereit",
+        "全部完成"),
+    "Open the U1 Control tab to see your printer. You can change all of this later in Settings, and open this guide again there or from Plugins > Run.": _m(
+        "Abra a aba U1 Control para ver sua impressora. Você pode mudar tudo isso depois nas Configurações e abrir este guia de novo ali ou em Plugins > Executar.",
+        "Abre la pestaña U1 Control para ver tu impresora. Puedes cambiar todo esto luego en Ajustes y volver a abrir esta guía allí o desde Plugins > Ejecutar.",
+        "Öffnen Sie den Tab U1 Control, um Ihren Drucker zu sehen. All das können Sie später in den Einstellungen ändern und diesen Assistenten dort oder über Plugins > Ausführen erneut öffnen.",
+        "打开 U1 Control 标签页即可查看您的打印机。以后可以在设置中更改这些内容，并可在那里或通过 插件 > 运行 再次打开本向导。"),
+    "No U1 answered. Check that it is on and on this network, or type its address.": _m(
+        "Nenhuma U1 respondeu. Confira se ela está ligada e nesta rede, ou digite o endereço dela.",
+        "Ninguna U1 respondió. Comprueba que esté encendida y en esta red, o escribe su dirección.",
+        "Kein U1 hat geantwortet. Prüfen Sie, ob er eingeschaltet und in diesem Netzwerk ist, oder geben Sie seine Adresse ein.",
+        "没有 U1 响应。请检查它是否已开机并在此网络中，或输入其地址。"),
+    "No printer chosen yet.": _m(
+        "Nenhuma impressora escolhida ainda.",
+        "Aún no se eligió ninguna impresora.",
+        "Noch kein Drucker gewählt.",
+        "尚未选择打印机。"),
+    "Printer": _m(
+        "Impressora",
+        "Impresora",
+        "Drucker",
+        "打印机"),
+    "U1 at %s": _m(
+        "U1 em %s",
+        "U1 en %s",
+        "U1 unter %s",
+        "位于 %s 的 U1"),
+    "Toolheads": _m(
+        "Cabeças",
+        "Cabezales",
+        "Druckköpfe",
+        "打印头"),
+    "U1 printer preset": _m(
+        "Perfil de impressora da U1",
+        "Perfil de impresora de la U1",
+        "U1-Druckerprofil",
+        "U1 打印机预设"),
+    "U1 Control fills in its address when you select it.": _m(
+        "O U1 Control preenche o endereço quando você o seleciona.",
+        "U1 Control rellena su dirección cuando lo seleccionas.",
+        "U1 Control trägt seine Adresse ein, wenn Sie es auswählen.",
+        "选择该预设时，U1 Control 会填入其地址。"),
+    "Expert mode: set the preset's address yourself, or turn on its automation in Settings.": _m(
+        "Modo Especialista: defina você mesmo o endereço do perfil, ou ligue a automação dele nas Configurações.",
+        "Modo Experto: pon tú la dirección del perfil, o activa su automatización en Ajustes.",
+        "Expertenmodus: Tragen Sie die Adresse des Profils selbst ein oder schalten Sie seine Automatik in den Einstellungen ein.",
+        "专家模式：请自行设置预设的地址，或在设置中开启相应的自动化。"),
+    "Print bridge": _m(
+        "Ponte de impressão",
+        "Puente de impresión",
+        "Druckbrücke",
+        "打印桥"),
+    "Running: you pick the U1 in the print setup.": _m(
+        "Em execução: você escolhe a U1 no preparo da impressão.",
+        "En marcha: eliges la U1 en la preparación de la impresión.",
+        "Läuft: Sie wählen den U1 in der Druckvorbereitung.",
+        "运行中：您可以在打印准备中选择 U1。"),
+    "Not needed with one U1: Print and Send go straight to it.": _m(
+        "Não é necessária com uma U1: Imprimir e Enviar vão direto para ela.",
+        "No hace falta con una U1: Imprimir y Enviar van directo a ella.",
+        "Bei einem U1 nicht nötig: Drucken und Senden gehen direkt an ihn.",
+        "只有一台 U1 时不需要：打印和发送直接发往该打印机。"),
+    "The setup guide is open.": _m(
+        "O guia de configuração está aberto.",
+        "La guía de configuración está abierta.",
+        "Der Einrichtungsassistent ist offen.",
+        "设置向导已打开。"),
+    "The setup guide is already open.": _m(
+        "O guia de configuração já está aberto.",
+        "La guía de configuración ya está abierta.",
+        "Der Einrichtungsassistent ist schon offen.",
+        "设置向导已经打开。"),
 }
 
-MESSAGES = {key: {**langs, **({"pl": PL[key]} if key in PL else {})} for key, langs in MESSAGES.items()}
+MESSAGES = {key: {**langs, **({"pl": PL[key]} if key in PL else {}), **({"cs": CS[key]} if key in CS else {})}
+            for key, langs in MESSAGES.items()}

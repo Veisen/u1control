@@ -7,12 +7,12 @@ import os
 import posixpath
 import re
 
-from moonraker import PrinterError
+from moonraker import DownloadTooLarge, PrinterError
 from i18n import tr
 
 GCODE_ROOT = "gcodes"
-FOLDER_NAME_RE = re.compile(r"^[\w .-]{1,64}$")
-THUMB_RE = re.compile(r"^[\w .()+-]+(/[\w .()+-]+)*\.(png|jpg|jpeg)$", re.I)
+FOLDER_NAME_RE = re.compile(r"^[\w .-]{1,64}\Z")
+THUMB_RE = re.compile(r"^[^/\\\x00-\x1f]+(/[^/\\\x00-\x1f]+)*\.(png|jpg|jpeg)\Z", re.I)   # any name the slicer gave
 FILE_ROOTS = ("gcodes", "camera")   # camera = U1 timelapse videos and snapshots
 GCODE_EXTS = (".gcode", ".gco", ".g")
 NAME_MAX = 200
@@ -55,7 +55,7 @@ class FilesMixin:
         folder = rel.rsplit("/", 1)[0] + "/" if "/" in rel else ""
         if thumb is None:
             meta = self._client().metadata(rel)
-            thumbs = sorted(meta.get("thumbnails") or [], key=lambda t: -(t.get("width", 0) * t.get("height", 0)))
+            thumbs = sorted(meta.get("thumbnails") or [], key=lambda t: -((t.get("width") or 0) * (t.get("height") or 0)))
             if not thumbs:
                 return None
             thumb = thumbs[0]["relative_path"]
@@ -197,6 +197,10 @@ class FilesMixin:
 
         try:
             self._client().download_to(path, open_out)
+        except DownloadTooLarge:
+            for target in part:   # a file past the limit is no partial download to resume: don't leave it
+                _remove_quietly(target)
+            raise
         except BaseException as e:
             if part:
                 raise PrinterError(tr("download interrupted, partial file kept at %s (%s)") % (part[0], e))
@@ -263,8 +267,20 @@ def _number(value):
 def _local_name(path):
     """The printer file's name as saved here. The printer names its files (Linux allows '\\' and ':'); on
     Windows those would point into another folder or drive, so they become '_'."""
-    name = UNSAFE_NAME_RE.sub("_", path.rsplit("/", 1)[-1]).strip()
-    return name if name.strip(".") else "download"
+    name = _fit(UNSAFE_NAME_RE.sub("_", path.rsplit("/", 1)[-1]).strip(), NAME_BYTES)
+    return name if name.strip(".") else "download"   # checked after the cut: it can leave only dots
+
+
+NAME_BYTES = 255 - len(" (9999)") - len(".part")   # a file name is at most 255 bytes, with what _candidates adds
+
+
+def _fit(name, limit):
+    """name cut to `limit` UTF-8 bytes, keeping its extension, never inside a character."""
+    if len(name.encode("utf-8")) <= limit:
+        return name
+    stem, ext_ = os.path.splitext(name)
+    ext_ = ext_ if len(ext_.encode("utf-8")) <= 16 else ""
+    return stem.encode("utf-8")[:limit - len(ext_.encode("utf-8"))].decode("utf-8", "ignore").rstrip() + ext_
 
 
 def _candidates(name):
@@ -298,6 +314,13 @@ def _link_new(src, dst):
         os.replace(src, dst)
         return
     os.unlink(src)
+
+
+def _remove_quietly(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def _new_file(folder, name):

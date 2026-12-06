@@ -5,9 +5,15 @@ expert values are kept but ignored. Expert mode: stored values, defaulting to th
 Connection keys (printer address, Spoolman URL, ...) are the same in both modes.
 """
 
+import contextlib
 import json
 import os
+import re
+import sys
 import threading
+
+import locks
+from i18n import tr
 
 AUTOMAGIC, EXPERT = "automagic", "expert"
 PIPELINE_NAME = "U1 print setup"
@@ -18,7 +24,8 @@ AUTOMATIONS = [
     ("mode", "Mode", "Automagic does everything it can by itself; Expert lets you change each step.",
      AUTOMAGIC, (AUTOMAGIC, EXPERT)),
     ("auto_add_pipeline", "Add \"U1 print setup\" to U1 process presets",
-     "Adds it to the Slicing Pipeline Plugin setting of your U1 process preset (save the preset to keep it).", True, "bool"),
+     "Adds it to the Slicing Pipeline Plugin setting of your U1 process preset, and gives a U1 printer preset with no "
+     "address U1 Control's printer address so OrcaSlicer's Print button works (save the presets to keep them).", True, "bool"),
     ("print_dialog", "Show print setup before sending",
      "After OrcaSlicer's Print, choose the toolheads and options in U1 Control's window. Off: OrcaSlicer's "
      "choice is sent as is, and a material mismatch or a busy U1 is still refused.", True, "bool"),
@@ -39,17 +46,160 @@ AUTOMATIONS = [
     ("flow_calibrate", "Print option: flow calibration", "Default for the print setup.", True, "bool"),
     ("time_lapse_camera", "Print option: time-lapse", "Default for the print setup.", False, "bool"),
 ]
-CONNECTION = {"host": "", "api_key": "", "printer_name": "Snapmaker U1", "spoolman_url": "", "profile_overrides": {}}
-EXTRA = {"spooler_hint_dismissed": False, "prefs": {}, "printed_before": False, "ui_language": "auto", "camera_fps": 5,
+CONNECTION = {"host": "", "api_key": "", "printer_name": "Snapmaker U1", "spoolman_url": "", "profile_overrides": {},
+              "printers": []}   # saved U1s [{"name", "host", "api_key"}] offered in the print setup; [] = as before
+PRINTERS_MAX = 32
+EXTRA = {"spooler_hint_dismissed": False, "prefs": {}, "printed_before": False, "stored_pa": False, "ui_language": "auto", "ui_theme": "auto", "ui_clock": "auto", "camera_fps": 5,
          "network_origins": [],   # scheme://host of printers and Spoolman used: the network grants asked for at load
-         "spoolman_refresh_s": 30}   # the page re-reads Spoolman this often while it shows (0 = off; 10-300)
-UI_LANGUAGES = ("auto", "en", "cs", "pt-BR", "es", "de", "zh-CN", "pl")   # "auto": OrcaSlicer's language, then the system's
-CAMERA_FPS = (5, 10, 15, 30)   # live camera: most pictures a second U1 Control asks the printer for
+         "spoolman_refresh_s": 30,
+         "overrides_migrated": False,   # profile_overrides copied into matches.json once (filmatch); then read no more
+         "show_preset_match": True,   # the toolhead cards show the preset each head gets (off: hidden, still used)
+         "bridge_used": False,   # a printer preset was pointed at the print bridge: it runs from then on
+         "active_printer": "",   # host of the printer in use (saved printers only): the tab and the print setup start on it
+         "dashboard": {}}   # the Dashboard's layouts (clean_dashboard); {} = the page's default   # the page re-reads Spoolman this often while it shows (0 = off; 10-300)
+UI_LANGUAGES = ("auto", "en", "pt-BR", "es", "de", "zh-CN", "pl", "cs")   # "auto": OrcaSlicer's language, then the system's
+UI_THEMES = ("auto", "light", "dark")   # "auto": OrcaSlicer's background, then the system's light/dark mode
+UI_CLOCKS = ("auto", "24", "12")   # times of day: "auto" = the page language's usual clock
+CAMERA_FPS = (2, 5, 10, 15)   # live camera: most pictures a second U1 Control asks the printer for
 REFRESH_RANGE = (10, 300)      # spoolman_refresh_s: 0 (off) or seconds in this range
 
 
 def valid_refresh(value):
     return type(value) is int and (value == 0 or REFRESH_RANGE[0] <= value <= REFRESH_RANGE[1])
+
+
+DASHBOARD_MAX_BYTES = 32_000   # the page's dashboard layouts (settings "dashboard"), serialized
+
+
+def clean_dashboard(value):
+    """The page's dashboard layouts as stored: {"v": 1, "active": n, "layouts": [{"name", "items": [{"id", "x", "y",
+    "w", "h", "cfg"}]}]}. The shape and the size only: the page itself drops widgets it does not know and brings sizes
+    within each widget's limits. None when the value is not a dashboard (the stored one is kept)."""
+    if not isinstance(value, dict) or value.get("v") != 1:
+        return None
+    layouts = value.get("layouts")
+    if not isinstance(layouts, list) or not 1 <= len(layouts) <= 12:
+        return None
+    out = []
+    for layout in layouts:
+        if not isinstance(layout, dict) or not isinstance(layout.get("name"), str) or not isinstance(layout.get("items"), list) \
+                or len(layout["items"]) > 40:
+            return None
+        items = []
+        for it in layout["items"]:
+            if not isinstance(it, dict) or not isinstance(it.get("id"), str) or not 0 < len(it["id"]) <= 40 \
+                    or not all(type(it.get(k)) is int and 0 <= it[k] <= 200 for k in ("x", "y", "w", "h")):
+                return None
+            item = {k: it[k] for k in ("id", "x", "y", "w", "h")}
+            cfg = it.get("cfg")
+            if cfg is not None:
+                if not isinstance(cfg, dict) or not all(isinstance(k, str) and type(v) in (str, int, float, bool) for k, v in cfg.items()):
+                    return None
+                item["cfg"] = dict(cfg)
+            items.append(item)
+        out.append({"name": layout["name"][:40], "items": items})
+    active = value.get("active")
+    clean = {"v": 1, "active": active if type(active) is int and 0 <= active < len(out) else 0, "layouts": out}
+    return clean if len(json.dumps(clean)) <= DASHBOARD_MAX_BYTES else None
+
+
+def clean_printers(value, notes=None):
+    """The saved printers as stored: [{"name", "host", "api_key", "id"?}] with a host each, one entry per address and one
+    Spoolman location prefix (printer_label) per name: a later name with a taken prefix gets " 2", " 3"... None when
+    the value is not such a list (the stored one is kept). `notes` (a list) gets what was changed, for the user:
+    ("renamed", typed name, stored name) and ("dropped", typed name) for an address already in the list."""
+    if not isinstance(value, list) or len(value) > PRINTERS_MAX:
+        return None
+    out = []
+    for p in value:
+        if not isinstance(p, dict) or not all(isinstance(p.get(k, ""), str) for k in ("name", "host", "api_key")):
+            return None
+        host = p.get("host", "").strip().strip('"')[:200]
+        typed = " ".join(p.get("name", "").split())[:40] or host
+        if host and any(same_printer(o["host"], host) for o in out):
+            if notes is not None:
+                notes.append(("dropped", typed))
+        elif host:
+            name = typed
+            stem, n = re.sub(r"\s*u1$", "", name, flags=re.I) or name, 1
+            taken = {printer_label(o["name"]).casefold() for o in out}
+            while printer_label(name).casefold() in taken:   # "Garage U1" after "Garage": "Garage 2"
+                n += 1
+                name = "%s %d" % (stem[:37], n)
+            if name != typed and notes is not None:
+                notes.append(("renamed", typed, name))
+            sid = p.get("id")   # the U1's serial (discover.py): how it is found again at a new address
+            out.append({"name": name, "host": host, "api_key": p.get("api_key", "").strip()[:200],
+                        **({"id": sid} if isinstance(sid, str) and _SERIAL.fullmatch(sid) else {})})
+    return out
+
+
+_ADDRESS = re.compile(r"(https?://)?(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9.-]*[a-z0-9])?)(:\d{1,5})?/?", re.I)
+
+
+_SERIAL = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def valid_address(host):
+    """A printer address as typed: a host name or IP, an optional http(s):// and :port. No spaces or paths."""
+    return bool(_ADDRESS.fullmatch(str(host or "").strip().strip('"')))
+
+
+def edit_printer(printers, old_host, name, address, api_key=None):
+    """`printers` with the one at `old_host` given a new name and address in place (its order kept). `api_key` None
+    or the masked "••••" keeps the stored key, so an address edit never loses it; "" clears it. Raises ValueError
+    with a code: "unknown" (no printer at old_host), "address" (empty or not an address), "address_taken" (another
+    saved printer has it), "name_taken" (another saved printer has the same Spoolman location name)."""
+    old = next((p for p in printers if same_printer(p["host"], old_host)), None)
+    if old is None:
+        raise ValueError("unknown")
+    host = str(address or "").strip().strip('"')[:200]
+    if not valid_address(host):
+        raise ValueError("address")
+    others = [p for p in printers if p is not old]
+    if any(same_printer(p["host"], host) for p in others):
+        raise ValueError("address_taken")
+    name = " ".join(str(name or "").split())[:40] or host
+    if any(printer_label(p["name"]).casefold() == printer_label(name).casefold() for p in others):
+        raise ValueError("name_taken")
+    key = old["api_key"] if api_key is None or api_key == "••••" else str(api_key).strip()[:200]
+    # A new address may be another U1: its serial (discover.py) is learnt again where it answers.
+    keep = {k: v for k, v in old.items() if k != "id" or same_printer(old["host"], host)}
+    return [{**keep, "name": name, "host": host, "api_key": key} if p is old else p for p in printers]
+
+
+def same_printer(a, b):
+    """Two addresses name the same printer (scheme, case and a trailing / aside)."""
+    norm = lambda h: str(h or "").strip().strip('"').lower().split("://")[-1].rstrip("/")
+    return bool(norm(a)) and norm(a) == norm(b)
+
+
+def printer_choices(cfg, default_host="", default_key=""):
+    """The printers the print setup offers: none without saved printers (everything as before), else the saved ones
+    and, first, the default printer (fixed host or the preset's) unless it is one of them (its name "")."""
+    saved = cfg.get("printers") or []
+    if not saved:
+        return []
+    if default_host and not any(same_printer(p["host"], default_host) for p in saved):
+        return [{"name": "", "host": default_host, "api_key": default_key}] + saved
+    return list(saved)
+
+
+def printer_locations(cfg, default_host=""):
+    """[{"host", "name"}]: every printer U1 Control knows (printer_choices; without saved printers the default one,
+    none when its address is unknown) with the Spoolman location prefix its links use (printer_label)."""
+    choices = printer_choices(cfg, default_host) or ([{"name": "", "host": default_host}] if default_host else [])
+    return [{"host": p["host"], "name": printer_label(p["name"] or cfg.get("printer_name"))} for p in choices]
+
+
+def other_labels(locations, host):
+    """The location prefixes of the known printers (printer_locations) other than the one at `host`."""
+    return tuple(p["name"] for p in locations if not same_printer(p["host"], host))
+
+
+def chosen_printer(cfg, choices):
+    """The printer last picked when it is still offered, else the first one; None without choices."""
+    return next((p for p in choices if same_printer(p["host"], cfg.get("active_printer"))), choices[0] if choices else None)
 
 
 def automagic_values():
@@ -60,15 +210,26 @@ def _valid(kind, value):
     return isinstance(value, bool) if kind == "bool" else value in kind
 
 
+class Busy(OSError):
+    """A save refused because the lock between OrcaSlicer windows couldn't be had: nothing was written."""
+
+
 class Store:
     """JSON file at `path`, or load() -> text / save(text) callables when no path is available."""
 
-    def __init__(self, path=None, load=None, save=None):
+    def __init__(self, path=None, load=None, save=None, log=None):
         self.path, self._load, self._save = path, load, save
+        self.log = log or (lambda text: sys.stderr.write(text + "\n"))
         self.lock = threading.RLock()
+        self._bad = None   # the damaged file's text, copied to settings.json.bak by the next save
         self.data = self._read()
+        if self.data is None:
+            self.data = {}
 
     def _read(self):
+        """The stored settings; {} when there are none yet; None when they can't be used now (unreadable, or
+        damaged: a damaged file is copied to settings.json.bak and logged, never silently overwritten)."""
+        text = None
         try:
             if self.path:
                 with open(self.path, encoding="utf-8") as f:
@@ -78,17 +239,52 @@ class Store:
             else:
                 return {}
             data = json.loads(text)
-        except (OSError, ValueError, TypeError):
+        except FileNotFoundError:
             return {}
-        return data if isinstance(data, dict) else {}
+        except (OSError, ValueError, TypeError) as e:
+            data, error = None, e
+        else:
+            error = "not a JSON object"
+        if isinstance(data, dict):
+            return data
+        if self.path and text is not None:   # copied by the next save: reading writes nothing (registration runs
+            self._bad = text                 # before OrcaSlicer's permissions, and refuses any write)
+            self.log("u1control: %s is damaged (%s); a copy is kept when settings are next saved" % (self.path, error))
+        else:
+            self.log("u1control: settings not read (%s)" % (error,))
+        return None
+
+    def _keep_bad(self):
+        """The damaged file read last, kept as settings.json.bak before a save replaces it."""
+        text, self._bad = self._bad, None
+        if text is None:
+            return
+        bak = self.path + ".bak"
+        try:
+            with open(bak, "w", encoding="utf-8") as f:
+                f.write(text)
+            self.log("u1control: the damaged %s was kept as %s" % (self.path, bak))
+        except OSError as e:
+            self.log("u1control: the damaged %s was not kept (%s)" % (self.path, e))
 
     def _write(self, data):
         text = json.dumps(data, indent=1, sort_keys=True)
         if self.path:
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(text)
-            os.replace(tmp, self.path)
+            folder = os.path.dirname(self.path)
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            # one name per writer: two windows (or threads) saving at once never share a temp file
+            tmp = "%s.%d.%d.tmp" % (self.path, os.getpid(), threading.get_ident())
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(text)
+                locks.replace(tmp, self.path)
+            except OSError:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
         elif self._save:
             self._save(text)
         self.data = data
@@ -107,10 +303,17 @@ class Store:
                     out[key] = stored if mode == EXPERT and _valid(kind, stored) else default
             if mode == EXPERT and d.get("print_dialog") == "never":   # the choice before it became on/off
                 out["print_dialog"] = False
+            if out["ui_theme"] not in UI_THEMES:
+                out["ui_theme"] = EXTRA["ui_theme"]
+            if out["ui_clock"] not in UI_CLOCKS:
+                out["ui_clock"] = EXTRA["ui_clock"]
+            if out["camera_fps"] == 30:   # offered until 0.22: the fastest rate now
+                out["camera_fps"] = CAMERA_FPS[-1]
             if out["camera_fps"] not in CAMERA_FPS:
                 out["camera_fps"] = EXTRA["camera_fps"]
             if not valid_refresh(out["spoolman_refresh_s"]):
                 out["spoolman_refresh_s"] = EXTRA["spoolman_refresh_s"]
+            out["printers"] = clean_printers(out["printers"]) or []
             return {k: dict(v) if isinstance(v, dict) else v for k, v in out.items()}
 
     def raw(self):
@@ -119,7 +322,16 @@ class Store:
 
     def update(self, changes):
         """Validate and persist {key: value}; unknown or invalid keys are ignored. Returns effective()."""
-        with self.lock:
+        with self.lock, (locks.exclusive(self.path + ".lock") if self.path else contextlib.nullcontext(True)) as got:
+            if not got:   # another window holds it (only a live, hung one can: the OS frees a dead one's lock)
+                self.log("u1control: settings not saved: %s could not be locked against other OrcaSlicer windows"
+                         % self.path)
+                raise Busy(tr("Settings not saved: another OrcaSlicer window is saving them. Try again."))
+            # what another window saved meanwhile is kept (it can't save between this read and write: the lock);
+            # a file that can't be used now keeps what this one has
+            stored = self._read()
+            if stored is not None:
+                self.data = stored
             data = dict(self.data)
             kinds = {k: kind for k, _, _, _, kind in AUTOMATIONS}
             for key, value in (changes or {}).items():
@@ -129,17 +341,41 @@ class Store:
                 elif key == "ui_language":
                     if value in UI_LANGUAGES:
                         data[key] = value
+                elif key == "ui_theme":
+                    if value in UI_THEMES:
+                        data[key] = value
+                elif key == "ui_clock":
+                    if value in UI_CLOCKS:
+                        data[key] = value
                 elif key == "camera_fps":
                     if type(value) is int and value in CAMERA_FPS:
                         data[key] = value
                 elif key == "spoolman_refresh_s":
                     if valid_refresh(value):
                         data[key] = value
+                elif key == "printers":
+                    clean = clean_printers(value)
+                    if clean is not None:
+                        old = data.get("printers") or []
+                        for i, p in enumerate(clean):   # "••••": the page was shown a masked key, keep the stored one
+                            if p["api_key"] == "••••":
+                                was = next((o for o in old if same_printer(o.get("host"), p["host"])), None)
+                                if was is None and len(old) == len(clean) and all(
+                                        same_printer(o.get("host"), q["host"]) for j, (o, q) in enumerate(zip(old, clean)) if j != i):
+                                    was = old[i]   # only this row changed: its address edited in place
+                                p["api_key"] = (was or {}).get("api_key", "")
+                        data[key] = clean
+                elif key == "dashboard":
+                    clean = clean_dashboard(value)
+                    if clean is not None:
+                        data[key] = clean
                 elif key in CONNECTION or key in EXTRA:
                     default = {**CONNECTION, **EXTRA}[key]
                     if type(value) is type(default):
                         data[key] = printer_label(value) if key == "printer_name" else value
             if data != self.data:
+                if self.path:
+                    self._keep_bad()   # the damaged file, before this save replaces it
                 self._write(data)
             return self.effective()
 
