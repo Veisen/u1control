@@ -103,6 +103,19 @@ class LazyPermissions(unittest.TestCase):
         self.load()
         self.assertIn(MDNS, self.register()["network_http"])
 
+    def test_the_setup_guide_search_asks_for_the_mdns_group_first(self):
+        with self.answer(True):
+            found = self.ns["guide_actions"]()["find_printers"]({})
+        self.assertEqual((self.asked, len(self.searches)), ([MDNS], 1))
+        self.assertTrue(found["ok"], found)
+
+    def test_no_to_the_setup_guide_search_says_so(self):
+        with self.answer(False):
+            with self.assertRaises(ValueError) as caught:
+                self.ns["guide_actions"]()["find_printers"]({})
+        self.assertIn("did not allow U1 Control to search the network", str(caught.exception))
+        self.assertEqual(self.searches, [])
+
     def test_no_to_the_search_says_so_and_searches_nothing(self):
         with self.answer(False):
             reply = self.send(type="discover", force=True)
