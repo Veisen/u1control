@@ -23,6 +23,7 @@ import extended as ext
 import gcode
 import guide
 import i18n
+import locks
 import mesh
 import moonraker
 import peers
@@ -138,8 +139,13 @@ def device_page():
     key = (cfg["ui_language"], cfg["ui_theme"], cfg["ui_clock"], _host_lang)
     html = _device_html.get(key)
     if html is None:
-        _device_html.clear()
-        html = _device_html[key] = page_html("app", language=key[0], theme=key[1], clock=key[2])
+        was, _device.page = in_device(), True   # off OrcaSlicer's UI thread: its language as last read there
+        try:
+            html = page_html("app", language=key[0], theme=key[1], clock=key[2])
+        finally:
+            _device.page = was
+        _device_html.clear()   # two requests at once build it twice at worst; each returns its own
+        _device_html[key] = html
     return html
 
 
@@ -251,8 +257,10 @@ def _storage():
         return _storage_dir
     try:
         _storage_dir = orca.host.plugin.storage() or None
-    except Exception as e:
-        log("no storage folder (%s)" % e)
+    except Exception as e:   # register_capabilities asks before 2.5.3 answers: said once
+        if str(e) not in _logged_once:
+            _logged_once.add(str(e))
+            log("no storage folder (%s)" % e)
     return _storage_dir or ""
 
 
@@ -537,9 +545,15 @@ class U1ControlPage(orca.pages.PagesPluginCapabilityBase):
                         same = f.read() == png
                 except OSError:
                     same = False
-                if not same:
-                    with open(path, "wb") as f:
-                        f.write(png)
+                if not same:   # a new file put in place: never written through a link planted at that name
+                    tmp = "%s.%s.tmp" % (path, os.urandom(6).hex())
+                    try:
+                        with open(tmp, "xb") as f:
+                            f.write(png)
+                        locks.replace(tmp, path)
+                    finally:
+                        if os.path.lexists(tmp):
+                            os.remove(tmp)
                 return path
             except OSError as e:
                 log("icon: can't write %s (%s)" % (path, e))
@@ -611,6 +625,7 @@ class U1ControlPage(orca.pages.PagesPluginCapabilityBase):
                 raise TabOnly()
             if kind == "hello":
                 use_language(self)
+                self._post_held()   # the banner after the tab opens, a background search's held moves too
                 problem = bridge_problem() if bridge_wanted(self._config()) else ""
                 if problem:   # said here, not later as OrcaSlicer's curl error on port 8766
                     self._post({"type": "notice", "text": problem})
@@ -730,6 +745,17 @@ class U1ControlPage(orca.pages.PagesPluginCapabilityBase):
                 allow_found(ip)
                 ask_bridge(extra=1)   # a second saved U1 starts the print bridge: its permission asked here
                 self._add_found(data.get("id"), ip, data.get("use") is True, str(data.get("api_key") or ""))
+            elif kind == "held":   # the banner's Accept / Ignore: a saved U1 with an API key found elsewhere
+                ip = str(data.get("ip") or "")
+                if data.get("accept") is not True:
+                    ignore_move(ip)
+                    self._post_held()
+                    self._post({"type": "reply", "id": data.get("id"), "result": {"ignored": True}})
+                else:
+                    if browser and not reachable(ip):   # OrcaSlicer's dialog for the new address: the tab's UI thread
+                        raise TabOnly()
+                    allow_found(ip)
+                    self._accept_move(data.get("id"), ip)
             elif kind in ("printers", "active_printer"):   # Settings > Printers and the header's printer select
                 store = self._settings()
                 if kind == "printers":
@@ -818,6 +844,7 @@ class U1ControlPage(orca.pages.PagesPluginCapabilityBase):
                 log("discovery failed: %r" % e)
                 self._post({"type": "reply", "id": rid, "error": str(e)})
                 return
+            self._post_held()
             self._post({"type": "reply", "id": rid, "result": {"printers": offers, "moved": moved}})
             if moved:
                 sync_bridge()
@@ -837,6 +864,24 @@ class U1ControlPage(orca.pages.PagesPluginCapabilityBase):
             self._post({"type": "reply", "id": rid, "result": {"host": host}})
             self._post({"type": "selection_changed"})
         threading.Thread(target=job, name="u1control-add-found", daemon=True).start()
+
+    def _post_held(self):
+        """The banner's held moves (pending_moves) to the tab and the Device tab's page."""
+        self._post({"type": "held", "items": pending_moves()})
+
+    def _accept_move(self, rid, ip):
+        store = self._settings()
+
+        def job():
+            try:
+                host = accept_move(store, ip)
+            except Exception as e:
+                self._post({"type": "reply", "id": rid, "error": str(e)})
+                return
+            sync_bridge()
+            self._post({"type": "reply", "id": rid, "result": {"host": host}})
+            self._post({"type": "selection_changed"})   # the page says hello again (the new address) and gets the rest
+        threading.Thread(target=job, name="u1control-accept-move", daemon=True).start()
 
     def _select(self, svc):
         """Point the service at the selected U1; when there is none, stop controlling the previous one."""
@@ -973,6 +1018,7 @@ class U1ControlPage(orca.pages.PagesPluginCapabilityBase):
 
     def on_unload(self):
         global _service
+        _granted.clear()   # asked for at this load only
         stop_link()
         leave_mesh()
         stop_bridge()
@@ -1139,7 +1185,7 @@ def host_plan(cfg):
     elif current and not on_bridge(current) and moved_to(current):
         if not getattr(printer, "is_system", False):
             plan = (printer.name, {"print_host": discover.with_host(current, moved_to(current))}, HOST_MOVED)
-    elif not current and bridge_target(cfg):   # Settings > Printer address, else the saved U1 in use (found ones)
+    elif not current and bridge_target(cfg) and not getattr(printer, "is_system", False):   # Settings > Printer address, else the saved U1 in use (found ones)
         direct = bridge_target(cfg)
         values = {"print_host": direct["host"]}
         key = direct["api_key"]
@@ -1182,6 +1228,7 @@ def apply_host(plan):
 
 _bridge = None        # bridge.Bridge while it runs
 _bridge_error = ""    # why it isn't running, for the log, the tab and the print setup (bridge_problem)
+_bridge_lock = threading.RLock()   # sync_bridge/stop_bridge; reentrant: OrcaSlicer's permission dialog may run events
 BRIDGE_DOWN = "U1 Control's print bridge is not running (%s), so Print and Send can't reach the U1; restart OrcaSlicer " \
               "and allow its network access"
 
@@ -1227,7 +1274,7 @@ def direct_address(host, key):
 
 def _bridge_upload(path, filename, plate_index, start):
     """The bridge's thread: OrcaSlicer's upload to the U1 the print setup picked (bridge.route_line), else the default."""
-    picked = bridge_target(get_store(None).effective(), bridge.routed_host(path))
+    picked = bridge_target(get_store(None).effective(), bridge.routed_host(path, bridge_key()))
     if picked is None:
         raise bridge.Refused(409, tr("the U1 picked in the print setup is no longer in Settings > Printers; send again"))
     client = Moonraker(picked["host"], picked["api_key"], timeout=10)
@@ -1262,6 +1309,11 @@ def _bridge_upload(path, filename, plate_index, start):
 def sync_bridge():
     """Start or stop the bridge as the settings want. Binds on the caller's thread (a plugin callback or a page
     message): OrcaSlicer asks for the 127.0.0.1 network permission there when it was not granted at load."""
+    with _bridge_lock:   # one at a time: two binds at once leave a false "port not opened"
+        _sync_bridge()
+
+
+def _sync_bridge():
     global _bridge, _bridge_error
     want, folder = bridge_wanted(get_store(None).effective()), _storage()
     if _bridge is not None and not want:
@@ -1301,8 +1353,9 @@ def bridge_problem():
 
 def stop_bridge():
     global _bridge
-    running, _bridge = _bridge, None
-    if running is not None:
+    with _bridge_lock:
+        running, _bridge = _bridge, None
+    if running is not None:   # outside the lock: stopping waits for a request in progress
         running.stop()
 
 
@@ -1446,11 +1499,10 @@ class U1PrintSetup(orca.slicing.SlicingPipelineCapabilityBase):
         # the last line names the U1 picked, and the bridge sends it there.
         if not ace or bridged:
             gcode.write(ctx.gcode_path, lines + ([] if elsewhere or ace or busy else [agent.SETUP_DONE])
-                        + ([bridge.route_line(host)] if bridged else []), newline)
-        if elsewhere:   # OrcaSlicer only uploads to the preset's printer: U1 Control sends to the picked one itself
+                        + ([bridge.route_line(host, bridge_key())] if bridged else []), newline)
+        if elsewhere:   # OrcaSlicer only uploads to the preset's printer: U1 Control sends to the picked one itself.
+            # Stored, never started: this step isn't told whether Print or Send was pressed (the bridge is).
             run_off_thread(lambda: client.upload(ctx.gcode_path, filename), timeout=UPLOAD_TIMEOUT)
-            if not busy:
-                run_off_thread(lambda: client.print_start(filename))
         try:   # the print is set up (the script ran, or it was sent): settings another window holds never fail it
             if choice:
                 remember_choice(store, options, choice)
@@ -1468,7 +1520,9 @@ class U1PrintSetup(orca.slicing.SlicingPipelineCapabilityBase):
         if elsewhere and busy:
             raise SentElsewhere(agent.busy_stored(name or client.address, now))
         if elsewhere:
-            raise SentElsewhere(tr("printing on %s. OrcaSlicer's own upload was stopped, so it reports this as an error.")
+            raise SentElsewhere(tr("sent to %s, not started: OrcaSlicer doesn't say whether you chose Print or Send. "
+                                   "Press Print next to it in U1 Control's Files. OrcaSlicer's own upload was stopped, so it "
+                                   "reports this as an error.")
                                 % (name or client.address))
         if busy and not bridged:   # OrcaSlicer uploads it itself, and with Print asks the U1 to start it: its call
             return tr(BUSY_DIRECT) % (name or client.address, (now["machine_state"] or now["state"]).lower())
@@ -1665,9 +1719,12 @@ def _run_setup_command(window, host, msg, refresh, stop):
             svc = _service
         if cmd not in SETUP_COMMANDS or not isinstance(args, dict):
             raise ValueError(tr("unknown command"))
-        if svc is None or svc.target is None or svc.target.ident != usage.printer_ident(host):
+        gen, client, target = svc._snapshot() if svc is not None else (None, None, None)
+        if target is None or target.ident != usage.printer_ident(host):
             raise PrinterError(tr("open the U1 Control tab for this printer to change its toolheads"))
-        reply = {"type": "reply", "id": rid, "result": getattr(svc, "cmd_" + cmd)(**args)}
+        with svc._bound(gen, client, target):   # refused, as the tab's own commands are, once the tab switched printer
+            result = getattr(svc, "cmd_" + cmd)(**args)
+        reply = {"type": "reply", "id": rid, "result": result}
     except Exception as e:
         reply = {"type": "reply", "id": rid, "error": str(e)}
     if stop.is_set():
@@ -1992,11 +2049,15 @@ _scan_lock = threading.Lock()
 _scan = {"at": float("-inf"), "offers": {}, "refused": False}   # the last search: {ip: offer} for the page's Add
 _granted = set()      # scheme://host asked for at load (register_capabilities)
 _moved = {}           # old host name -> new address, for presets still sending to the old one (host_plan)
+_pending = {}         # new address -> {"name", "old", "ip", "serial"}: a saved U1 with an API key found there, held
+_ignored = set()      # (serial, new address) the owner ignored in the banner: not raised again this session
 NOT_OFFERED = "that U1 was not among the ones found; search again"
 NOT_ALLOWED = "OrcaSlicer did not allow U1 Control to reach %s"
 SEARCH_NOT_ALLOWED = "OrcaSlicer did not allow U1 Control to search the network; search again to be asked again, or " \
                      "type the U1's address"
 NOT_U1 = "the device at %s is not a Snapmaker U1"
+HELD_TEXT = "%s answers at %s, not at its saved address %s. Move it there? It has an API key, so U1 Control sends the key " \
+            "to the new address only after you accept."
 
 
 def moved_to(address):
@@ -2015,11 +2076,12 @@ def reachable(ip):
     return origin in _granted or origin in moonraker._host_wide
 
 
-def allow_host(host):
+def allow_host(host, force=False):
     """Raise PermissionError until OrcaSlicer lets the plugin reach host (asked for at load, or allowed since). On the
-    UI thread OrcaSlicer asks there; elsewhere it asks later and this raises meanwhile (moonraker.ask_host_wide)."""
+    UI thread OrcaSlicer asks there; elsewhere it asks later and this raises meanwhile (moonraker.ask_host_wide).
+    force: the user's own click, asked again at once (no back-off)."""
     if not reachable(host):
-        moonraker.ask_host_wide("http://" + host)
+        moonraker.ask_host_wide("http://" + host, force)
 
 
 def ask_bridge(extra=0):
@@ -2044,7 +2106,7 @@ def allow_search(store, force, browser=False):
     if browser:   # OrcaSlicer asks on its UI thread only
         raise TabOnly()
     try:
-        allow_host(discover.MDNS_GROUP)
+        allow_host(discover.MDNS_GROUP, force)
     except PermissionError:
         _scan["refused"] = True
         raise ValueError(tr(SEARCH_NOT_ALLOWED)) from None
@@ -2056,11 +2118,10 @@ AUTH_STATUS = (401, 403)
 NEEDS_KEY = "the U1 at %s asks for a login: type its API key (Moonraker's API key) and try again"
 
 
-def _saved_key(store, found):
-    """The API key of the saved printer at that address or with that serial ("" for none): sent as X-Api-Key."""
-    ip, serial = found["ip"], found.get("serial") or ""
-    return next((p["api_key"] for p in store.effective()["printers"]
-                 if discover.host_name(p["host"]) == ip or (serial and p.get("id") == serial)), "")
+def _saved_key(store, ip):
+    """The API key of the saved printer at that address ("" for none): sent as X-Api-Key. Never by an mDNS serial:
+    anything on the network can claim one, so a saved U1 at a new address is probed without its key."""
+    return next((p["api_key"] for p in store.effective()["printers"] if discover.host_name(p["host"]) == ip), "")
 
 
 def scan_network(store, force=False, search=None, probe=None):
@@ -2083,7 +2144,8 @@ def scan_network(store, force=False, search=None, probe=None):
         for f in replies:
             if reachable(f["ip"]):
                 try:
-                    f = {**f, **{k: v for k, v in probe(f["ip"], _saved_key(store, f)).items() if v}, "confirmed": True}
+                    info = probe(f["ip"], _saved_key(store, f["ip"]))
+                    f = {**f, **{k: v for k, v in info.items() if v}, "confirmed": True}
                 except PrinterError as e:
                     if getattr(e, "status", None) not in AUTH_STATUS:
                         log("discovery: %s skipped (%s)" % (f["ip"], e))
@@ -2099,9 +2161,14 @@ def scan_network(store, force=False, search=None, probe=None):
         _scan_lock.release()
 
 
-def _apply_scan(store, found, merge=False):
-    """reconcile's changes saved; returns (offers, moved: [{"name", "ip"}] for the page's note)."""
-    new, offers, moves = discover.reconcile(store.effective()["printers"], found)
+def _apply_scan(store, found, merge=False, held=True):
+    """reconcile's changes saved; returns (offers, moved: [{"name", "ip"}] for the page's note). held: a move that takes
+    a saved API key to a new address waits in _pending for the page's banner (accept_move) instead."""
+    global _pending
+    ask = [] if held else None
+    new, offers, moves = discover.reconcile(store.effective()["printers"], found, ask)
+    _pending = {**(_pending if merge else {}),
+                **{m["ip"]: m for m in ask or [] if (m["serial"], m["ip"]) not in _ignored}}
     if new is not None:
         changes = {"printers": new}
         active = store.raw().get("active_printer")
@@ -2128,7 +2195,7 @@ def add_found(store, ip, use=False, probe=None, api_key=""):
         offer = _scan["offers"].get(ip)
     if offer is None:
         raise ValueError(tr(NOT_OFFERED))
-    key = clean(api_key) or _saved_key(store, {"ip": ip, "serial": ""})
+    key = clean(api_key) or _saved_key(store, ip)
     try:
         info = probe(ip, key)
     except ValueError:
@@ -2139,6 +2206,9 @@ def add_found(store, ip, use=False, probe=None, api_key=""):
         raise
     with _scan_lock:
         _apply_scan(store, [{"ip": ip, "name": info["name"] or offer["name"], "serial": info["serial"], "confirmed": True}], merge=True)
+        held = _pending.get(ip)
+    if held is not None:   # a saved U1 with an API key: its move waits for the page's banner, never a keyless copy
+        return held["old"]
     printers = store.effective()["printers"]
     here = next((p for p in printers if discover.host_name(p["host"]) == ip), None)
     if here is None:
@@ -2158,6 +2228,35 @@ def add_found(store, ip, use=False, probe=None, api_key=""):
     return here["host"]
 
 
+def pending_moves():
+    """The held moves for the page's banner, its words in the language in use (they cost the page nothing)."""
+    return [{"name": m["name"], "old": m["old"], "ip": m["ip"], "text": tr(HELD_TEXT) % (m["name"] or "U1", m["ip"], m["old"]),
+             "yes": tr("Accept"), "no": tr("Ignore")}
+            for m in _pending.values()]
+
+
+def accept_move(store, ip):
+    """Worker thread, after allow_found: the owner accepted the held move to ip, applied as a search applies one.
+    Returns the printer's new host. ValueError (shown) when no move to ip is waiting."""
+    global _pending
+    with _scan_lock:
+        held = _pending.get(ip)
+        if held is None:
+            raise ValueError(tr(NOT_OFFERED))
+        _pending = {k: v for k, v in _pending.items() if k != ip}
+        _apply_scan(store, [{"ip": ip, "name": held["name"], "serial": held["serial"], "confirmed": True}], merge=True, held=False)
+    return next((p["host"] for p in store.effective()["printers"] if discover.host_name(p["host"]) == ip), held["old"])
+
+
+def ignore_move(ip):
+    """The owner ignored the held move to ip: dropped, and not raised again this session."""
+    global _pending
+    held = _pending.get(ip)
+    if held is not None:
+        _ignored.add((held["serial"], ip))
+        _pending = {k: v for k, v in _pending.items() if k != ip}
+
+
 def allow_found(ip):
     """UI thread: OrcaSlicer's dialog for a found U1 it does not let the plugin reach yet, for its scheme://host (every
     port and path). Raises ValueError (shown) when it was not offered or the user said no."""
@@ -2167,7 +2266,7 @@ def allow_found(ip):
     if reachable(ip):
         return
     try:
-        moonraker.ask_host_wide("http://" + ip)
+        moonraker.ask_host_wide("http://" + ip, force=True)
     except PermissionError:
         raise ValueError(tr(NOT_ALLOWED) % ip) from None
 
@@ -2519,12 +2618,14 @@ class U1Agent(pa.PrinterAgentBase):
         svc = _service
         spools, bindings = self._links
         tab = False
+        with self._lock:   # one connection's address and view, never a reconnect's mix
+            host, view = self.host, self.view
         if svc is not None:
             with svc.lock:
-                if svc.target and _hostname(svc.target.host) == _hostname(self.host) and svc.spools:
+                if svc.target and _hostname(svc.target.host) == _hostname(host) and svc.spools:
                     spools, bindings, tab = list(svc.spools), dict(svc.bindings), True
         if not tab:
-            ids = (self.view or {}).get("spool_ids")
+            ids = (view or {}).get("spool_ids")
             if isinstance(ids, list) and any(ids):   # Extended Firmware's own links, over Spoolman locations
                 bindings = {t: sid for t, sid in enumerate(ids) if isinstance(sid, int) and sid > 0}
         by_id = {s["id"]: s for s in spools}
@@ -2873,10 +2974,15 @@ class U1Agent(pa.PrinterAgentBase):
         if picked:
             host, key = picked["host"], picked["api_key"]
         log("agent: sent %s to %s: %s" % (job["filename"], host, job["script"].replace("\n", " | ")))
-        if job.get("choice"):
-            remember_choice(self._settings(), options, job["choice"])
-        self._settings().update({"printed_before": True})
-        printer_name = remember_printer(self._settings(), options, printers, host)
+        try:   # the print started: settings another window holds never fail it (as U1PrintSetup._postprocess)
+            if job.get("choice"):
+                remember_choice(self._settings(), options, job["choice"])
+            self._settings().update({"printed_before": True})
+            printer_name = remember_printer(self._settings(), options, printers, host)
+        except settings.Busy as e:
+            log("agent: options and printer not remembered (%s)" % e)
+            printer_name = next((p["name"] for p in printers if settings.same_printer(p["host"], host)), "") \
+                or options.get("printer_name")
         others = settings.other_labels(settings.printer_locations(options, clean(options.get("host")) or connected), host)
         try:
             service().remember_job(job["filename"], job["mapping"], job["filaments"], host=host, api_key=key, options={
@@ -3609,7 +3715,7 @@ def sync_project(heads, tags, overrides=None, preset_preference=None, bound=None
             notes.append(["note", notice])
         # the bound spool's colour first: it is the one the preset was picked for (a Spooler preset is per spool),
         # while a head whose colour was never set on the printer reports a default white
-        return {"loaded": True, "type": (tag or head).get("type") or "",
+        return {"loaded": True, "type": (tag or {}).get("type") or head.get("type") or "",
                 "preset": head_match(ctx, head, tag, spool, overrides)["name"],
                 "colour": (spool or {}).get("colour") or (tag or {}).get("colour") or head["colour"]}
 
@@ -3751,9 +3857,9 @@ class U1Control(orca.base):
         # at the first project sync (OrcaSlicer asks at that call), the mDNS group at the first search (allow_search),
         # 127.0.0.1 when a second U1 is saved (sync_bridge).
         network = network_grants(self)
-        _granted.update(network)
         try:
             orca.request_permissions(**grants, network_http=network)
+            _granted.update(network)
         except TypeError:   # without network targets: each URL is asked for when first used
             orca.request_permissions(**grants)
         # From here on the mesh and the guide may write (the presence file, the guide's state).

@@ -28,12 +28,14 @@ MAX_HOPS = 40          # name compression pointers followed per name
 
 
 def lan_address(ip):
-    """True for an IPv4 address a printer on the LAN can have (private, link-local or loopback)."""
+    """True for an IPv4 address a printer on the LAN can have (private or link-local). Never loopback: a program on
+    this computer is no printer."""
     try:
         addr = ipaddress.IPv4Address(ip)
     except ValueError:
         return False
-    return (addr.is_private or addr.is_link_local or addr.is_loopback) and not (addr.is_multicast or addr.is_unspecified)
+    return (addr.is_private or addr.is_link_local) and not (addr.is_loopback or addr.is_multicast
+                                                             or addr.is_unspecified)
 
 
 def _labels(name):
@@ -169,7 +171,7 @@ def _collect(sock, addr, timeout):
             replies += 1
             continue
         replies += 1
-        if port != addr[1] or ip in found or not lan_address(ip):
+        if port != addr[1] or ip in found or not (lan_address(ip) or ip == addr[0]):   # or the very address asked
             continue
         for u1 in parse(data[:MAX_REPLY])[:1]:
             found[ip] = {"ip": ip, "name": u1["name"][:80], "serial": u1["serial"][:64]}
@@ -223,7 +225,7 @@ def _clean(text, limit):
     return "".join(c for c in str(text) if c.isprintable())[:limit]
 
 
-def reconcile(printers, found):
+def reconcile(printers, found, ask=None):
     """Saved printers (settings "printers": {"name", "host", "api_key", "id"?}) against found U1s ({"ip", "name",
     "serial", "confirmed"}: confirmed when its own Moonraker gave the serial). Returns (printers, offers, moves):
     printers is the new list when it changed, else None. A saved printer whose serial a confirmed U1 has at another
@@ -231,7 +233,9 @@ def reconcile(printers, found):
     the same U1 become one (the one at the U1's address, keeping the other's API key when it has none). moves:
     [(old host, new host, name)] for every saved address that now points elsewhere. offers: [{"ip", "name", "state":
     "saved" | "moved" | "new", "needs_allow"}] for the page. Only a confirmed serial ever changes the list: an mDNS
-    reply alone says where a U1 might be, never moves a saved printer."""
+    reply alone says where a U1 might be, never moves a saved printer. ask: a list, to hold instead every change that
+    takes a saved API key to a new address (a serial can be claimed by anything): {"name", "old", "ip", "serial"}
+    appended for the owner to accept."""
     out, changed, offers, moves = [dict(p) for p in printers], False, [], []
     for f in found:
         ip, serial = f["ip"], f.get("serial") or ""
@@ -239,9 +243,12 @@ def reconcile(printers, found):
         same = [p for p in out if serial and p.get("id") == serial]
         mine = same[0] if same else None
         state = "saved" if here is not None and (mine is None or here in same) else "moved" if mine is not None else "new"
+        keyed = [p for p in same if p["api_key"] and host_name(p["host"]) != ip] if ask is not None else []
         if f.get("confirmed") and serial:
             if here is not None and here.get("id") not in (None, serial):
                 pass   # another saved U1 answered at this address before: left to the user
+            elif keyed:   # its key would go to the new address: the owner's call
+                ask.append({"name": keyed[0]["name"], "old": keyed[0]["host"], "ip": ip, "serial": serial})
             elif here is not None or mine is not None:
                 keep = here if here is not None else mine
                 if host_name(keep["host"]) != ip:
