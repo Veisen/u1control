@@ -660,7 +660,8 @@ class U1ControlPage(orca.pages.PagesPluginCapabilityBase):
 
                     def job():
                         try:
-                            done, problems = sync_project(view["heads"], view["rfid"], overrides, bound=bound_spool_lookup(svc))
+                            done, problems = sync_project(view["heads"], view["rfid"], overrides, bound=bound_spool_lookup(svc),
+                                                           **ace_arg(view))
                             text, tone = sync_result(done, problems)
                             say(text, len(done), len(problems), tone)
                         except Exception as e:
@@ -2547,7 +2548,7 @@ class U1Agent(pa.PrinterAgentBase):
                             return
                         self.firmware = firmware
                 status = client.query(u1.STATUS_OBJECTS)
-                view = u1.summarize(status)
+                view = u1.with_ace_labels(u1.summarize(status), client)
                 # Extended Firmware keeps each head's Spoolman spool on the U1 itself: the trays know it with the tab shut
                 view["spool_ids"] = (status.get("print_task_config") or {}).get("filament_spool_id")
                 with self._lock:   # a disconnect or reconnect meanwhile: this answer is about the old printer
@@ -3514,23 +3515,47 @@ def pick_preset(view, bound, index, name, overrides=None):
     filmatch.remember(write, {match["keys"][0]: name}, ctx["printer"])
 
 
-def sync_project(heads, tags, overrides=None, preset_preference=None, bound=None):
+def ace_arg(view):
+    """sync_project's ace keyword, only with multiACE: a sync_project without it still takes the call."""
+    return {"ace": view["ace"]} if view.get("ace") else {}
+
+
+def sync_project(heads, tags, overrides=None, preset_preference=None, bound=None, ace=None):
     """Each loaded toolhead's preset (head_match: the bound spool's linked user preset, the one picked by hand, Spooler's,
     then the best match) and colour into project slot n+1, through the shared projectsync (the U1 prints by tool
-    number, so an empty head leaves its slot alone). Returns (done, problems): projectsync's [slot, preset] and
-    [code, value] pairs, with ["note", text] for a toolhead's linked preset that can't be used. Plugin thread."""
+    number, so an empty head leaves its slot alone). With multiACE (ace: u1.ace_view) the slots are its tool numbers
+    instead, unit * 4 + slot, then in head mode the side-feeder toolheads. Returns (done, problems): projectsync's
+    [slot, preset] and [code, value] pairs, with ["note", text] for a toolhead's linked preset that can't be used.
+    Plugin thread."""
     ctx = _match_context(bound, preset_preference)
-    notes, printer = [], [{"loaded": False} for _ in range(max((h["index"] + 1 for h in heads), default=0))]
-    for head, tag in _loaded_heads(heads, tags):
+    notes = []
+
+    def from_head(head, tag):
         spool = bound(head["index"]) if bound else None
         notice = link_notice(head["index"] + 1, (spool or {}).get("orca_preset"), ctx["mine"])
         if notice:
             notes.append(["note", notice])
         # the bound spool's colour first: it is the one the preset was picked for (a Spooler preset is per spool),
         # while a head whose colour was never set on the printer reports a default white
-        printer[head["index"]] = {"loaded": True, "type": (tag or head).get("type") or "",
-                                  "preset": head_match(ctx, head, tag, spool, overrides)["name"],
-                                  "colour": (spool or {}).get("colour") or (tag or {}).get("colour") or head["colour"]}
+        return {"loaded": True, "type": (tag or head).get("type") or "",
+                "preset": head_match(ctx, head, tag, spool, overrides)["name"],
+                "colour": (spool or {}).get("colour") or (tag or {}).get("colour") or head["colour"]}
+
+    if ace and ace.get("units"):
+        printer = [{"loaded": False} for _ in range(4 * (max(u["index"] for u in ace["units"]) + 1))]
+        for u in ace["units"]:
+            for n, sl in enumerate((u.get("slots") or [])[:4]):
+                if agent.ace_slot_loaded(sl):
+                    slot = {"index": u["index"] * 4 + n, "loaded": True, "vendor": sl.get("brand") or "",
+                            "type": sl.get("material") or "PLA", "sub_type": "", "colour": sl.get("colour")}
+                    printer[slot["index"]] = {"loaded": True, "type": slot["type"], "colour": sl.get("colour") or "",
+                                              "preset": head_match(ctx, slot, None, None, overrides)["name"]}
+        direct = {h["index"] for h in agent.ace_direct_heads(ace, heads)}
+        printer += [from_head(head, tag) for head, tag in _loaded_heads(heads, tags) if head["index"] in direct]
+    else:
+        printer = [{"loaded": False} for _ in range(max((h["index"] + 1 for h in heads), default=0))]
+        for head, tag in _loaded_heads(heads, tags):
+            printer[head["index"]] = from_head(head, tag)
     project = on_ui_thread(_project_filaments) or [{} for _ in printer]
     done, problems = projectsync.apply(projectsync.plan(printer, project, keep_positions=True), orca, log=log)
     return done, notes + problems
@@ -3569,11 +3594,12 @@ class SyncHeadsToProject(orca.script.ScriptPluginCapabilityBase):
         use_language(self)
         try:
             client = on_ui_thread(_selected_u1)
-            view = run_off_thread(lambda: u1.summarize(client.query(u1.STATUS_OBJECTS)))
+            view = run_off_thread(lambda: u1.with_ace_labels(u1.summarize(client.query(u1.STATUS_OBJECTS)), client))
         except Exception as e:
             return orca.ExecutionResult.skipped(tr("Couldn't reach the U1: %s") % e)
         overrides = migrated_overrides(get_store(self))
-        done, problems = sync_project(view["heads"], view["rfid"], overrides, bound=bound_spool_lookup(_service))
+        done, problems = sync_project(view["heads"], view["rfid"], overrides, bound=bound_spool_lookup(_service),
+                                       **ace_arg(view))
         return orca.ExecutionResult.success(sync_result(done, problems)[0])
 
 
