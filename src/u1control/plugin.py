@@ -1,6 +1,7 @@
 """OrcaSlicer glue: U1 Control tab, U1 print setup (slicing pipeline), the u1control printer agent and helper scripts."""
 
 import base64
+import hashlib
 import json
 import os
 import pkgutil
@@ -86,8 +87,39 @@ def _asset(name):
     if name.endswith((".png", ".webp")):
         with open(path, "rb") as f:
             return f.read()
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8", newline="") as f:   # as stored: a CRLF checkout keeps the hash the shell expects
         return f.read()
+
+
+# The page is a small shell (app.html): its loader asks for the app's script and styles in parts ({"type": "__asset",
+# id, name, part}), since OrcaSlicer shows a page with SetPage and WebView2 caps that at about 2 MB. Only these names.
+ASSETS = ("app.js", "app.css")
+ASSET_PART = 256 * 1024   # characters of text per reply
+_asset_parts = {}         # name -> (text, sha256 of its UTF-8 bytes)
+
+
+def asset_reply(data):
+    """The reply to the shell's {"type": "__asset", id, name, part}, or None for any other message. Never a path from
+    the page: only the names in ASSETS, read from the package once. Needs no UI thread (the Device tab's page asks on a
+    bridge thread)."""
+    if not isinstance(data, dict) or data.get("type") != "__asset":
+        return None
+    name, part = data.get("name"), data.get("part")
+    try:
+        if not isinstance(name, str) or name not in ASSETS:
+            raise ValueError("unknown page asset")
+        kept = _asset_parts.get(name)
+        if kept is None:
+            text = _asset(name)
+            kept = _asset_parts[name] = (text, hashlib.sha256(text.encode("utf-8")).hexdigest())
+        text, digest = kept
+        parts = max(1, -(-len(text) // ASSET_PART))
+        if type(part) is not int or not 0 <= part < parts:
+            raise ValueError("no such part of %s" % name)
+        return {"type": "reply", "id": data.get("id"),
+                "result": {"text": text[part * ASSET_PART:(part + 1) * ASSET_PART], "parts": parts, "sha256": digest}}
+    except Exception as e:   # the shell shows its error with this reason
+        return {"type": "reply", "id": data.get("id"), "error": str(e)}
 
 
 _host_lang = None   # OrcaSlicer's UI language as last read
@@ -151,6 +183,10 @@ def device_page():
 
 def device_message(data):
     """Bridge thread: a message of the page in the Device tab, handled as the tab's own (U1ControlPage.handle)."""
+    reply = asset_reply(data)
+    if reply is not None:   # the page shell's parts need no tab
+        to_pages(reply)
+        return
     page = _page_ref()
     if page is not None:
         page.handle(data, browser=True)
@@ -608,6 +644,10 @@ class U1ControlPage(orca.pages.PagesPluginCapabilityBase):
         """A page message: the tab's (UI thread), or with browser=True the Device tab page's (a bridge thread: host
         reads give what the UI thread last read, ui_read; what needs OrcaSlicer itself raises TabOnly)."""
         if not isinstance(data, dict):
+            return
+        reply = asset_reply(data)
+        if reply is not None:
+            self._post(reply)
             return
         _device.page = browser
         try:
@@ -1825,6 +1865,7 @@ def ask_setup(job, cancelled, filaments, heads, mapping, prefs, purifier, client
     done, alive, wanted, stop, page_ready = (threading.Event() for _ in range(5))
     result = {}
     window_box = []
+    early, early_lock = [], threading.Lock()   # the page shell's asset replies asked for before window_box is filled
     shown = [heads]   # the toolheads the window shows now; the choice is checked against them
     shown_on = [cur["i"]]   # the printer each of them came from
     # Per printer: its command list, multiACE mode, offered options and stored PA; a picked one's are read with its heads.
@@ -1863,6 +1904,14 @@ def ask_setup(job, cancelled, filaments, heads, mapping, prefs, purifier, client
     def on_message(msg):
         if not isinstance(msg, dict):
             return
+        reply = asset_reply(msg)
+        if reply is not None:   # the page shell's parts; asked before create_window returned: sent once it has
+            with early_lock:
+                if not window_box:
+                    early.append(reply)
+                    return
+            window_box[0].post(reply)
+            return
         if msg.get("shown") or msg.get("ready"):
             alive.set()
         if msg.get("ready"):
@@ -1896,7 +1945,11 @@ def ask_setup(job, cancelled, filaments, heads, mapping, prefs, purifier, client
 
     window = ui.create_window(html, title=tr("U1 Control — print setup"), width=900, height=820,
                               on_message=on_message, on_close=done.set, on_submit=on_submit, style=ui.WINDOW_MODAL)
-    window_box.append(window)
+    with early_lock:
+        window_box.append(window)
+        waiting, early[:] = list(early), []
+    for reply in waiting:
+        window.post(reply)
     threading.Thread(target=refresher, name="u1control-refresh", daemon=True).start()
     if extras.get("top_view") is not None:
         threading.Thread(target=_post_top_view, args=(window, extras["top_view"], page_ready, stop),
@@ -2167,8 +2220,12 @@ def _apply_scan(store, found, merge=False, held=True):
     global _pending
     ask = [] if held else None
     new, offers, moves = discover.reconcile(store.effective()["printers"], found, ask)
+    before = _pending
     _pending = {**(_pending if merge else {}),
                 **{m["ip"]: m for m in ask or [] if (m["serial"], m["ip"]) not in _ignored}}
+    if any(before.get(ip) != m for ip, m in _pending.items()):   # a new or changed held move: shown now, not at the next hello
+        page = _page_ref()
+        to_pages({"type": "held", "items": pending_moves()}, page.post_message if page is not None else None)
     if new is not None:
         changes = {"printers": new}
         active = store.raw().get("active_printer")
