@@ -27,6 +27,7 @@ import i18n
 import locks
 import mesh
 import moonraker
+import multiace_preflight
 import peers
 import requirements
 import copies
@@ -38,6 +39,7 @@ import preview
 import u1
 import usage
 import filmatch
+import fleet
 import mcp_ops
 import projectsync
 import trays
@@ -781,6 +783,12 @@ class U1ControlPage(orca.pages.PagesPluginCapabilityBase):
                 log("AI control of %s set to %s" % (data["host"], data["value"]))
                 self._post(self._config_message())
                 self._post({"type": "reply", "id": data.get("id"), "result": {"saved": True}})
+            elif kind == "fleet":   # the Printers tab: every printer of the header's select at once (no new host)
+                self._fleet(data.get("id"), data.get("camera") is True)
+            elif kind == "fleet_action":   # the Printers tab's Pause / Resume / Cancel on one of those printers
+                self._fleet(data.get("id"), False, (str(data.get("host") or ""), data.get("action")))
+            elif kind == "fleet_allow":   # a card's Allow: OrcaSlicer's network permission for that printer
+                self._fleet_allow(data.get("id"), str(data.get("host") or ""), browser)
             elif kind == "printer_edit":   # Settings > Printers > Edit: name, address and API key of one printer
                 self._edit_printer(svc, data)
             elif kind == "discover":   # the U1s on the network; saved ones follow their serial to a new address
@@ -850,6 +858,69 @@ class U1ControlPage(orca.pages.PagesPluginCapabilityBase):
                     self._auto_pipeline()
         except Exception as e:
             self._post({"type": "reply", "id": data.get("id"), "error": str(e)})
+
+    def _fleet_printers(self):
+        """(the printers the header's select offers, named as it names them, the one in use); none with Snapmaker Orca's
+        connection."""
+        cfg = self._config()
+        try:
+            choices = self._choices(cfg)[2] if cfg["printers"] and not cfg["snapmaker_cloud"] else []
+        except Exception as e:   # no preset printer and nothing saved: no cards
+            log("fleet: printer choices not read: %r" % e)
+            choices = []
+        active = settings.chosen_printer(cfg, choices)
+        return [{**p, "name": p["name"] or settings.printer_label(cfg["printer_name"])} for p in choices], active
+
+    def _fleet(self, rid, camera, action=None):
+        """Reply with fleet.summary of the printers the header's select offers, or with action=(host, name): run
+        fleet.act on that one of them. One summary at a time: while one runs (a slow printer, a page that gave up and
+        asked again) the last answer is the reply, so pool threads never pile up. A printer OrcaSlicer doesn't let the
+        plugin reach (added this session) is not asked: its card says so and the page offers Allow (fleet_allow)."""
+        named, active = self._fleet_printers()
+
+        def act():
+            try:
+                log("fleet: %s on %s" % (action[1], action[0]))
+                self._post({"type": "reply", "id": rid, "result": fleet.act(named, action[0], action[1], same=settings.same_printer)})
+            except Exception as e:
+                log("fleet action failed: %r" % e)
+                self._post({"type": "reply", "id": rid, "error": str(e)})
+
+        def poll():
+            global _fleet_last
+            try:
+                cards = fleet.summary(named, active["host"] if active else "", camera, same=settings.same_printer, allowed=reachable)
+                _fleet_last = {"printers": cards}
+                self._post({"type": "reply", "id": rid, "result": _fleet_last})
+                answered = [c["host"] for c in cards if c["online"]]
+                if answered:   # asked for at the next load (network_grants), so no runtime dialog then
+                    remember_origins(self._settings(), *answered)
+            except Exception as e:
+                log("fleet failed: %r" % e)
+                self._post({"type": "reply", "id": rid, "error": str(e)})
+            finally:
+                _fleet_lock.release()
+
+        if action:
+            threading.Thread(target=act, name="u1control-fleet-act", daemon=True).start()
+        elif not _fleet_lock.acquire(blocking=False):
+            self._post({"type": "reply", "id": rid, "result": {**_fleet_last, "busy": True}})
+        else:
+            threading.Thread(target=poll, name="u1control-fleet", daemon=True).start()
+
+    def _fleet_allow(self, rid, host, browser):
+        """The card's Allow: OrcaSlicer's dialog for a listed printer it doesn't let the plugin reach yet (UI thread)."""
+        named, _ = self._fleet_printers()
+        if not any(settings.same_printer(p["host"], host) for p in named):
+            raise ValueError(tr("that printer is not in the list"))
+        if browser and not reachable(host):   # OrcaSlicer's dialog: the tab's UI thread only
+            raise TabOnly()
+        try:
+            allow_host(host, force=True)
+        except PermissionError:
+            raise ValueError(tr(NOT_ALLOWED) % host) from None
+        remember_origins(self._settings(), host)
+        self._post({"type": "reply", "id": rid, "result": {"allowed": True}})
 
     def _edit_printer(self, svc, data):
         """One saved printer edited in place. Its API key stays unless a new one is typed; the printer in use stays in
@@ -968,9 +1039,11 @@ class U1ControlPage(orca.pages.PagesPluginCapabilityBase):
                        for k, label, hint, value, kind in settings.AUTOMATIONS if k != "mode"]
         cfg["ai"] = ai_state(cfg)
         cfg["cloud_text"] = {k: tr(v) for k, v in snapcloud.TEXT.items()}
+        cfg["multiace_text"] = {k: tr(v) for k, v in multiace_preflight.TEXT.items()}
         return {"type": "config", "settings": cfg, "automations": automations, "mode": cfg["mode"],
                 "stored": {k: v for k, v in self._settings().raw().items() if k in settings.automagic_values()},
-                "spooler": spooler, "version": VERSION, "pipeline": pipeline_state()}
+                "spooler": spooler, "version": VERSION, "pipeline": pipeline_state(),
+                "can_show_page": callable(getattr(self, "show_page", None))}   # Settings offers show_tab_after_print
 
     @staticmethod
     def _background(job):
@@ -1322,7 +1395,7 @@ def direct_address(host, key):
     return (picked["host"], picked["api_key"]) if picked else ("", "")
 
 
-def _bridge_upload(path, filename, plate_index, start):
+def _bridge_upload(path, filename, plate_index, start, cancelled=None):
     """The bridge's thread: OrcaSlicer's upload to the U1 the print setup picked (bridge.route_line), else the default."""
     picked = bridge_target(get_store(None).effective(), bridge.routed_host(path, bridge_key()))
     if picked is None:
@@ -1330,6 +1403,7 @@ def _bridge_upload(path, filename, plate_index, start):
     client = Moonraker(picked["host"], picked["api_key"], timeout=10)
     name = agent.upload_name(filename, path)
     label = picked["name"] or client.address
+    preparing = False
     try:
         try:
             view = u1.summarize(client.query(u1.STATUS_OBJECTS))
@@ -1343,13 +1417,60 @@ def _bridge_upload(path, filename, plate_index, start):
             agent.refuse_running_name(view, name)
         except agent.JobError as e:
             raise bridge.Refused(409, str(e)) from None
+        options = get_store(None).effective()
+        head_preflight = multiace_preflight.enabled(options, view)
+        if bridge.has_preflight(path) and not head_preflight:
+            raise bridge.Refused(409, tr(multiace_preflight.CHANGED))
+        if head_preflight:
+            preparing = True
+            if start and (cancelled is None or cancelled()):
+                raise bridge.Refused(409, tr(multiace_preflight.INVALID))
+            if start and u1.machine_busy(view):
+                raise bridge.Refused(409, tr("the U1 is busy; wait for it to finish first"))
+            multiace_preflight.check_options(options)
+            tmp = agent._copy_job(path, plate_index, _storage())
+            try:
+                envelope = bridge.preflight_copy(path, tmp, bridge_key(), picked["host"])
+                prefs, commands = {}, False
+                if envelope:
+                    prefs, commands = envelope["prefs"], envelope["commands"]
+                    allowed = {"SET_PRINT_PREFERENCES", "DEFECT_DETECTION_CONFIG", "SET_PURIFIER_MODE"}
+                    if not isinstance(prefs, dict) or not isinstance(commands, list) \
+                            or not all(isinstance(c, str) and c in allowed for c in commands) \
+                            or u1.clean_prefs(prefs, frozenset(commands)) != prefs:
+                        raise bridge.Refused(409, tr(multiace_preflight.INVALID))
+                receipt = multiace_preflight.rewrite(client, tmp, cancelled)
+                name = agent.prepared_name(name)
+                uploaded = client.upload(tmp, name, cancelled=cancelled, timeout=UPLOAD_TIMEOUT)
+                multiace_preflight.uploaded_as(uploaded, name)
+                if start:
+                    multiace_preflight.revalidate(client, receipt, cancelled)
+                    if u1.machine_busy(u1.summarize(client.query(u1.STATUS_OBJECTS))):
+                        raise bridge.Refused(409, tr("the U1 is busy; wait for it to finish first"))
+                    if cancelled():
+                        raise bridge.Refused(409, tr(multiace_preflight.INVALID))
+                    script = u1.preprint_script({}, prefs, frozenset(commands) if commands else False)
+                    if script:
+                        client.gcode(script)
+                    multiace_preflight.revalidate(client, receipt, cancelled)
+                    final = u1.summarize(client.query(u1.STATUS_OBJECTS))
+                    if cancelled() or u1.machine_busy(final):
+                        raise bridge.Refused(409, tr(multiace_preflight.CHANGED))
+                    client.print_start(name)
+                    show_tab_after_print()
+                return {"name": name}
+            finally:
+                agent._remove(tmp)
         client.upload(path, name, timeout=UPLOAD_TIMEOUT)   # while printing too: Send now, print later
         if start and u1.machine_busy(view):   # Upload and Print: stored, not started; OrcaSlicer shows why
             log("print bridge: %s stored on busy %s, not started" % (name, client.address))
             raise bridge.Refused(409, agent.busy_stored(label, view))
         if start:
             client.print_start(name)
+            show_tab_after_print()
     except PrinterError as e:
+        if preparing:
+            raise bridge.Refused(409, str(e)) from None
         log("print bridge: %s did not take %s: %s" % (client.address, name, e))
         raise bridge.Refused(502, tr("%s did not answer; check that it is on, then send again") % label) from None
     log("print bridge: %s %s on %s" % (name, "printing" if start else "uploaded", client.address))
@@ -1387,7 +1508,7 @@ def _sync_bridge():
             return
         try:
             _bridge, _bridge_error = bridge.Bridge(bridge.DEFAULT_PORT, bridge_key, _bridge_upload, folder, log,
-                                                   page=device_page, on_message=device_message).start(), ""
+                                                   page=device_page, on_message=device_message, guarded_upload=True).start(), ""
         except OSError as e:
             _bridge_error = "port %d not opened (%s)" % (bridge.DEFAULT_PORT, e.strerror or e)
             log("print bridge not started: " + _bridge_error)
@@ -1528,6 +1649,24 @@ class U1PrintSetup(orca.slicing.SlicingPipelineCapabilityBase):
             problems = u1.mapping_warnings(filaments, heads, mapping)
             if problems:
                 raise PrinterError(tr("%s. Turn on \"Show print setup before sending\" to choose toolheads.") % "; ".join(problems))
+        selected_mode = (choice or {}).get("ace_mode", (view.get("ace") or {}).get("mode"))
+        if options.get("multiace_preflight"):
+            actual_mode = (u1.summarize(client.query(u1.STATUS_OBJECTS)).get("ace") or {}).get("mode")
+            if actual_mode != selected_mode:
+                raise PrinterError(tr(multiace_preflight.CHANGED))
+        if ace and options.get("multiace_preflight") and selected_mode == "head":
+            multiace_preflight.check_options(options, choice)
+            if not bridged:
+                raise PrinterError(tr(MULTIACE_BRIDGE_REQUIRED))
+            # No live commands at slice time: the bridge knows whether this is Print or Send.
+            commands = frozenset(commands) & {"SET_PRINT_PREFERENCES", "DEFECT_DETECTION_CONFIG", "SET_PURIFIER_MODE"} if commands else frozenset()
+            clean_prefs = u1.clean_prefs(prefs, commands)
+            metadata = bridge.preflight_line(host, bridge_key(), clean_prefs, commands, ctx.gcode_path)
+            with open(ctx.gcode_path, "ab") as out:
+                out.write((newline + bridge.route_line(host, bridge_key()) + newline + metadata + newline).encode("utf-8"))
+            if choice:
+                remember_choice(store, options, choice)
+            return tr(MULTIACE_DEFERRED)
         if not ace:
             lines, mode = gcode.process(lines, cfg, {**options, **cover_fans(prefs), "purifier": purifier}, mapping,
                                         heads, VERSION)
@@ -1593,6 +1732,10 @@ class U1PrintSetup(orca.slicing.SlicingPipelineCapabilityBase):
 
 
 
+
+
+MULTIACE_BRIDGE_REQUIRED = "For multiACE head preflight use the U1 Control print bridge or printer agent, then send again"
+MULTIACE_DEFERRED = "multiACE preflight is deferred to the upload; no filament was loaded and nothing started"
 
 
 BUSY_DIRECT = ("%s is busy (%s): OrcaSlicer sends the file now. If you chose Print, the printer decides whether it "
@@ -1730,7 +1873,7 @@ def open_setup(store, options, view, host, client, lines, cfg, filaments, mappin
                           "busy": u1.machine_busy(view), "doing": doing(view), "address": host},
               "spools": spools, "remember": bool(options["remember_print_options"]),
               "features": u1.features(commands), "tags": rfid_flags(view), "keep_map": keep_map,
-              "multiace": multiace, "stored_pa": bool(options.get("stored_pa")),
+              "multiace": multiace, "ace_mode": (view.get("ace") or {}).get("mode"), "ace_advice": u1.ace_setup_advice(filaments, view.get("ace")), "stored_pa": bool(options.get("stored_pa")),
               "ui_theme": options["ui_theme"], "top_view": top, "commands": commands,
               "printers": list(printers), "printer_index": printer_index}
     basic = {p[0] for p in u1.PREFERENCES if p[4]}
@@ -1741,7 +1884,7 @@ def open_setup(store, options, view, host, client, lines, cfg, filaments, mappin
         cmds = printer_commands(picked_client) if cmds is None else cmds
         ace = u1.multiace(picked_view)
         own = {**U1PrintSetup._offered_prefs(options, picked_view["options"]), **{k: v for k, v in prefs.items() if k in basic}}
-        return {"commands": cmds, "multiace": ace, "prefs": {**own, **u1.offered_extras(saved, picked_view, cmds)},
+        return {"commands": cmds, "multiace": ace, "ace_mode": (picked_view.get("ace") or {}).get("mode"), "prefs": {**own, **u1.offered_extras(saved, picked_view, cmds)},
                 "pa": {} if ace else setup_pa(picked_view["heads"], setup_spools(picked_host), picked_client)}
     extras["reread"] = reread
     if pa_later is not None:
@@ -1795,6 +1938,26 @@ def show_settings_tab():
             page.post_message({"type": "show_tab", "tab": "settings"})
     except Exception as e:
         log("Plugin settings not opened: %r" % e)
+
+
+_show_tab_failed = False   # show_page failed once: logged then, not on every print
+
+
+def show_tab_after_print():
+    """A print U1 Control started on a U1 (OrcaSlicer's Print through the bridge or the printer agent): the U1 Control
+    tab comes to the front when Settings asks for it and OrcaSlicer has show_page (OrcaSlicer#18131; older versions
+    have no such call, and nothing happens). Any thread; never raises: the print already runs."""
+    global _show_tab_failed
+    try:
+        if not get_store(None).effective()["show_tab_after_print"]:
+            return
+        show = getattr(_page_ref(), "show_page", None)
+        if callable(show):
+            show()   # returns at once; OrcaSlicer switches tabs on its UI thread afterwards
+    except Exception as e:
+        if not _show_tab_failed:
+            _show_tab_failed = True
+            log("U1 Control tab not shown after the print: %r" % e)
 
 
 def _clean_answer(answer, filaments, mapping, shown, prefs, purifier, remember_default, ace=False):
@@ -1858,6 +2021,7 @@ def ask_setup(job, cancelled, filaments, heads, mapping, prefs, purifier, client
         "printer": extras.get("printer"), "spools": extras.get("spools") or {},
         "remember": bool(extras.get("remember", True)), "tags": extras.get("tags") or [],
         "keep_map": bool(extras.get("keep_map")), "multiace": bool(extras.get("multiace")),
+        "ace_advice": extras.get("ace_advice") or [],
         "pa": {str(t): v for t, v in (extras.get("pa") or {}).items()}, "stored_pa": bool(extras.get("stored_pa")),
         "printers": [{"name": p["name"], "address": p["host"]} for p in printers], "printer_index": extras.get("printer_index", 0),
     }
@@ -1880,7 +2044,7 @@ def ask_setup(job, cancelled, filaments, heads, mapping, prefs, purifier, client
     shown_on = [cur["i"]]   # the printer each of them came from
     # Per printer: its command list, multiACE mode, offered options and stored PA; a picked one's are read with its heads.
     first = data["printer_index"]
-    info = {first: {"commands": extras.get("commands"), "multiace": data["multiace"], "prefs": prefs, "pa": extras.get("pa") or {}}}
+    info = {first: {"commands": extras.get("commands"), "multiace": data["multiace"], "ace_mode": extras.get("ace_mode"), "prefs": prefs, "pa": extras.get("pa") or {}}}
 
     def refresher():   # one long-lived thread; refresh requests that arrive while it is busy coalesce
         while not stop.is_set():
@@ -1893,16 +2057,19 @@ def ask_setup(job, cancelled, filaments, heads, mapping, prefs, purifier, client
                 if asked["i"] not in info:
                     try:
                         info[asked["i"]] = extras["reread"](asked["client"], asked["host"], view)
-                    except Exception as e:   # answers but its extras can't be read: the first printer's, no stored PA
+                    except Exception as e:   # status works; use only basic prefs
                         log("print setup: %s's commands and options not read (%r)" % (asked["host"], e))
-                        info[asked["i"]] = {**info[first], "pa": {}}
+                        info[asked["i"]] = {"commands": None, "prefs": {k: prefs[k] for k, *_, basic in u1.PREFERENCES
+                                                                       if basic and k in prefs}, "pa": {}}
                 if asked["i"] != cur["i"]:   # picked another printer meanwhile: its own read follows
                     continue
                 fresh, own = view["heads"], info[asked["i"]]
+                own.update(multiace=u1.multiace(view), ace_mode=(view.get("ace") or {}).get("mode"))
                 shown.append(fresh)
                 shown_on.append(asked["i"])
                 window_box[0].post({"printer": asked["i"], "heads": fresh, "busy": u1.machine_busy(view), "doing": doing(view), "spools": setup_spools(asked["host"]),
                                     "tags": rfid_flags(view),
+                                    "ace_advice": u1.ace_setup_advice(filaments, view.get("ace")),
                                     "map": {str(k): v for k, v in u1.auto_map(filaments, fresh).items()},
                                     **({"multiace": own["multiace"], "prefs": own["prefs"],
                                         "pa": {str(t): v for t, v in own["pa"].items()}} if printers else {})})
@@ -1995,7 +2162,7 @@ def ask_setup(job, cancelled, filaments, heads, mapping, prefs, purifier, client
     use_pa = reply.get("stored_pa") is True
     stored = {int(t): v for t, v in own["pa"].items()} if use_pa else {}
     return {**answer, "stored_pa": use_pa, "pa": {t: stored[t] for t in set(answer["map"].values()) if t in stored},
-            "multiace": own["multiace"], **({"commands": own["commands"]} if moved else {})}
+            "multiace": own["multiace"], "ace_mode": own.get("ace_mode"), **({"commands": own["commands"]} if moved else {})}
 
 
 def _post_top_view(window, later, page_ready, stop):
@@ -2102,7 +2269,7 @@ def cloud_reads(cap):
 def _origins(addresses):
     out = []
     for origin in map(permission_origin, filter(None, addresses)):
-        if origin and origin not in out:
+        if origin and origin not in out and origin != "http://" + snapcloud.HOST:   # not a network address
             out.append(origin)
     return out
 
@@ -2121,6 +2288,8 @@ SCAN_EVERY = 60.0     # s: at most one search a minute unless the user asks
 _scan_lock = threading.Lock()
 _scan = {"at": float("-inf"), "offers": {}, "refused": False}   # the last search: {ip: offer} for the page's Add
 _granted = set()      # scheme://host asked for at load (register_capabilities)
+_fleet_lock = threading.Lock()   # one Printers tab summary at a time (U1ControlPage._fleet)
+_fleet_last = {"printers": []}   # its last answer, the reply while one runs
 _moved = {}           # old host name -> new address, for presets still sending to the old one (host_plan)
 _pending = {}         # new address -> {"name", "old", "ip", "serial"}: a saved U1 with an API key found there, held
 _ignored = set()      # (serial, new address) the owner ignored in the banner: not raised again this session
@@ -3069,6 +3238,7 @@ class U1Agent(pa.PrinterAgentBase):
         except Exception as e:   # the print runs; only the filament booking is lost
             log("agent: filament use not recorded: %r" % e)
         self._wake.set()
+        show_tab_after_print()
         if update_fn:
             update_fn(STAGE_FINISHED, 100, tr("Print started"))
         return OK
@@ -3094,12 +3264,14 @@ class U1Agent(pa.PrinterAgentBase):
         name = os.path.basename(clean(getattr(params, "dst_file", "")) or clean(params.filename))
         use_language()
         try:
+            multiace_preflight.refuse_staged_reprint(name)
             _, _, client = self._job_client(params)
             if u1.machine_busy(u1.summarize(client.query(u1.STATUS_OBJECTS))):
                 raise PrinterError(tr("the U1 is busy; wait for it to finish first"))
             client.print_start(name)
         except Exception as e:
             return self._fail(update_fn, ERR_LP_PUBLISH, e)
+        show_tab_after_print()
         if update_fn:
             update_fn(STAGE_FINISHED, 100, tr("Print started"))
         return OK

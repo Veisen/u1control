@@ -233,6 +233,12 @@ function onEnter(e: KeyboardEvent) { if (e.target instanceof HTMLInputElement &&
     </div>
 
     <div id="printing" class="u1-page">
+      <OuiFormSection v-if="config?.settings.multiace_text" id="multiace-preflight" :icon="printer" :title="config.settings.multiace_text?.title" :description="config.settings.multiace_text?.help">
+        <OuiFormRow :label="config.settings.multiace_text?.enable" :hint="config.settings.multiace_text?.note" for="multiace-preflight-toggle">
+          <ToggleSwitch input-id="multiace-preflight-toggle" :model-value="!!valueOf('multiace_preflight')" data-test="multiace-preflight-enable"
+                        @update:model-value="setDraft('multiace_preflight', $event)" />
+        </OuiFormRow>
+      </OuiFormSection>
       <OuiFormSection v-if="config" id="print-setup" :icon="printer" :title="t('ps.title')" :aria-label="t('ps.title')" data-test="print-setup">
         <div class="oui-stack u1-pad">
           <OuiBanner :show="!!pipe && !pipe.on" role="note" tone="warn" :title="t('ps.off', { preset: pipe?.preset ?? '' })" data-test="ps-off"
@@ -243,6 +249,10 @@ function onEnter(e: KeyboardEvent) { if (e.target instanceof HTMLInputElement &&
             <div class="oui-stack"><p v-if="dialogRule" data-test="ps-rule">{{ dialogRule }}</p><p class="oui-meta">{{ t('ps.how') }}</p></div></OuiDisclosure>
           <OuiDisclosure :title="t('ps.withAgents')"><p class="oui-meta" data-test="ps-agent">{{ t('ps.agent') }}</p></OuiDisclosure>
         </div>
+        <OuiFormRow v-if="config.can_show_page" :label="t('ps.showTab')" :hint="t('ps.showTabHelp')" for="show-tab-after-print">
+          <ToggleSwitch input-id="show-tab-after-print" :model-value="valueOf('show_tab_after_print') === true" data-test="show-tab-after-print"
+                        @update:model-value="setDraft('show_tab_after_print', $event)" />
+        </OuiFormRow>
       </OuiFormSection>
 
       <OuiFormSection id="options" :icon="clipboard" :title="t('prefs.title')" :aria-label="t('prefs.title')" :description="t('prefs.help')">

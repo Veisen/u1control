@@ -2,6 +2,47 @@
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-08
+
+### Fixed
+- **Snapmaker Cloud is steadier.** U1 Control now asks Snapmaker Orca far less often: one reading a second is shared
+  by everything on the page, and the sign-in is checked every 30 seconds instead of every reading. A slow or failed
+  answer no longer shows "Sign in" or "Select your U1" by mistake, and one or two missed readings keep the last one
+  on screen instead of flashing the offline banner. The printer's data gets more time to arrive, an answer that is
+  too big is an error rather than cut short, and a restarted Snapmaker Orca is found again on its new port.
+- When OrcaSlicer blocks U1 Control from reading Snapmaker Orca's connection, the message now says so instead of
+  "Snapmaker Orca isn't running".
+- A sign-in answer that says "not signed in" is now read as that, and U1s named "Snapmaker-U1" or "Snapmaker_U1"
+  are recognised.
+- Snapmaker Cloud no longer adds "snapmaker-cloud" to the addresses OrcaSlicer is asked to allow at start.
+- In Snapmaker Cloud mode nothing tries to reach the printer in the background any more: no automatic Spoolman
+  spool writes, no job estimate request, no camera pictures. The camera, the console and the Files tab say they are
+  not available through Snapmaker Cloud instead of showing errors.
+
+## [0.37.0] - 2026-12-08
+
+### Added
+- **Switch to the U1 Control tab after a print starts** (Settings > Printing, off by default). When a print you sent
+  to a U1 with OrcaSlicer's Print starts, OrcaSlicer shows the U1 Control tab instead of the tab you were on.
+  Send without printing doesn't switch. The setting shows only on an OrcaSlicer version that lets a plugin bring its
+  own tab forward; older versions work as before, without the setting. Asked for in #163.
+- Experimental, off-by-default multiACE head-mode preparation through its documented return-only preflight API.
+  Native and bridge Print/Send use the official complete loadout plan and immutable returned G-code; Send never
+  loads filament or starts a job. Version/schema gates, exact source/slot/nozzle checks, signed bridge preferences,
+  disconnect guards and unique upload verification prevent unsafe fallbacks. Unsupported configurations go to
+  multiACE Preflight. Based on #217, thanks to @Veisen; extends the read-only hints from #218.
+
+## [0.36.0] - 2026-12-07
+
+### Added
+- **Printers tab.** With two or more printers saved, a Printers tab shows them all at once: state, the file printing
+  with its progress and time left, nozzle and bed temperatures, and a camera picture renewed every few seconds while
+  the tab is open. A bar at the top counts printers by state, cards that need a look come first, and from five
+  printers on the cards get smaller so more fit. Pause, Resume and Cancel (asked first) work on each printing card.
+  Open (or a click on the picture) makes that printer the one in use and shows its Dashboard. Only the printers in
+  the header's list are asked; nothing on this tab moves or heats.
+- Print setup shows possible multiACE head-mode matches without writing routing or print files. Based on @Veisen’s matching work in #217.
+
 ## [0.35.0] - 2026-12-07
 
 ### Added

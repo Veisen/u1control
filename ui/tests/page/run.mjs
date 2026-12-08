@@ -714,6 +714,22 @@ test('setup: a picked printer brings its own multiACE, options and stored PA', `
 `, { mode: 'setup', data: { ...SETUP_FULL, pa: { 0: 0.04 }, printers: [{ name: '', address: '192.0.2.10' }, { name: 'Right', address: '192.0.2.20' }], printer_index: 0,
   printer: { ...SETUP_FULL.printer, name: 'Bench U1' } } });
 
+test('setup: multiACE suggestions clear during printer switch', `
+  await until(() => sent().some(m => m.ready), 'ready posted');
+  assert(text(byTest('ace-advice')).includes('T1'), 'initial hint');
+  await click(byTest('printer-pick')); await until(() => q('.p-select-overlay'), 'options open');
+  await click(qa('.p-select-overlay [role="option"]')[1]);
+  assert(!byTest('ace-advice'), 'old hint removed before next printer answers');
+  await post({printer: 0, heads: ${JSON.stringify(SETUP_FULL.heads)}, multiace: true, ace_advice: [{filament: 0, unit: 0, slot: 0, head: 0}]});
+  assert(!byTest('ace-advice'), 'old printer refresh cannot restore stale hints');
+  await post({printer: 1, heads: ${JSON.stringify(SETUP_FULL.heads)}, multiace: true, ace_advice: [{filament: 0, unit: 1, slot: 1, head: 1}]});
+  assert(text(byTest('ace-advice')).includes('T2'), 'picked printer hint only');
+  assert(!q('.su-card'), 'suggestion does not enable routing choices');
+  await post({printer_offline: 1});
+  assert(!byTest('ace-advice'), 'offline printer hints hidden');
+`, { mode: 'setup', data: { ...SETUP_FULL, multiace: true, ace_advice: [{filament: 0, unit: 0, slot: 0, head: 0}],
+  printers: [{ name: 'Left', address: '192.0.2.10' }, { name: 'Right', address: '192.0.2.20' }], printer_index: 0 } });
+
 test('setup: Heads settings follow a picked printer (NEON M20)', `
   await until(() => sent().some(m => m.ready), 'ready posted');
   await click(byTest('heads'));
@@ -1332,6 +1348,66 @@ test('header: the printer select switches the printer every tab shows; hidden wi
   assert(!byTest('printer-select'), 'no select without saved printers');
 `);
 
+test('printers tab: every printer with its state, file, temperatures and picture; Open switches; only with two', `
+  await connect();
+  assert(!q('[data-tab="fleet"]'), 'no Printers tab with one printer');
+  await ${PRINTERS_CFG};
+  await until(() => q('[data-tab="fleet"]'), 'the Printers tab with two');
+  eq(sent().filter(m => m.type === 'fleet').length, 0, 'nothing asked before the tab is looked at');
+  await tab('fleet');
+  await until(() => last('fleet'), 'the tab asks for every printer');
+  assert(last('fleet').camera === true, 'with their pictures');
+  const PIC = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+  await reply(last('fleet'), {printers: [
+    {host: '192.0.2.10', name: 'Left', active: true, online: true, error: '', state: 'printing', filename: 'benchy.gcode', progress: 0.42,
+     left: 4320, nozzle: {temp: 219.6, target: 220}, bed: {temp: 60, target: 60}, image: PIC},
+    {host: '192.0.2.20', name: 'Right', active: false, online: false, error: 'timed out', state: 'offline', filename: '', progress: null,
+     left: null, nozzle: null, bed: null, image: null}]});
+  await until(() => qa('[data-test="fleet"] > li').length === 2, 'one card per printer');
+  const [a, b] = qa('[data-test="fleet"] > li');
+  eq(text(q('[data-test="fleet-state"]', a)), 'Printing', 'its state');
+  assert(text(a).includes('benchy.gcode') && text(a).includes('42') && text(a).includes('220 / 220 °C') && text(a).includes('60 / 60 °C'), 'file, progress, temperatures: ' + text(a));
+  assert(text(a).includes('left'), 'time left: ' + text(a));
+  eq(q('img', a)?.alt, 'Camera picture of Left', 'the picture, named');
+  assert(q('[data-test="fleet-active"]', a) && !q('[data-test="fleet-active"]', b), 'In use on the printer in use');
+  eq(text(q('[data-test="fleet-state"]', b)), 'Offline', 'an offline printer says so');
+  assert(text(b).includes('No camera picture') && !q('img', b), 'no picture said in its place');
+  eq(q('[data-test="fleet-open"]', b).getAttribute('aria-label'), 'Open Right', 'Open names its printer');
+  eq(qa('[data-test="fleet-summary"] li').map(text), ['1 Printing', '1 Offline'], 'a count per state over the grid');
+  assert(!q('[data-test="fleet"][data-dense]'), 'full-size cards for two printers');
+  assert(!q('[data-test="fleet-pause"]', b) && !q('[data-test="fleet-cancel"]', b), 'no print, no print actions');
+  await click(q('[data-test="fleet-pause"]', a));
+  eq([last('fleet_action').host, last('fleet_action').action], ['192.0.2.10', 'pause'], 'Pause on that printer, no question');
+  await reply(last('fleet_action'), {host: '192.0.2.10', action: 'pause'});
+  const before = sent().filter(m => m.type === 'fleet_action').length;
+  await click(q('[data-test="fleet-cancel"]', a));
+  await until(() => q('[data-dlg="yes"]'), 'Cancel asks first');
+  assert(text(q('.p-dialog')).includes('Left'), 'the question names the printer: ' + text(q('.p-dialog')));
+  eq(sent().filter(m => m.type === 'fleet_action').length, before, 'nothing sent before the answer');
+  await click(q('[data-dlg="yes"]'));
+  eq(last('fleet_action').action, 'cancel', 'cancelled after yes');
+  await until(() => !q('.p-dialog'), 'question closed'); await settle();
+  await click(q('[data-test="fleet-open"]', b));
+  eq(last('active_printer').value, '192.0.2.20', 'Open makes it the printer in use');
+  await until(() => q('[data-tab="dash"][aria-selected="true"]'), 'and shows its Dashboard');
+  await tab('fleet');
+  await until(() => sent().filter(m => m.type === 'fleet').length >= 2, 'asked again');
+  eq(last('fleet').camera, false, 'pictures every other poll');
+  await reply(last('fleet'), {printers: [
+    {host: '192.0.2.10', name: 'Left', active: false, online: true, error: '', state: 'printing', filename: 'benchy.gcode', progress: 0.5,
+     left: 60, nozzle: null, bed: null, image: null},
+    {host: '192.0.2.20', name: 'Right', active: true, online: false, error: '', state: 'offline', filename: '', progress: null,
+     left: null, nozzle: null, bed: null, image: null, permission: true}]});
+  await until(() => byTest('fleet-allow'), 'a printer OrcaSlicer does not let us reach offers Allow');
+  eq(q('img', qa('[data-test="fleet"] > li').find(li => text(li).includes('Left')))?.alt, 'Camera picture of Left', 'the last picture stays between pictures');
+  const right = qa('[data-test="fleet"] > li').find(li => text(li).includes('Right'));
+  eq(text(q('[data-test="fleet-state"]', right)), 'Permission needed', 'and says why');
+  eq(byTest('fleet-allow').getAttribute('aria-label'), 'Let U1 Control reach Right', 'Allow names the printer');
+  await click(byTest('fleet-allow'));
+  eq(last('fleet_allow').host, '192.0.2.20', 'Allow asks for that printer');
+  await post({type: 'config', mode: 'automagic', stored: {}, version: 't', spooler: {}, automations: [], settings: {mode: 'automagic', printers: [], printer_choices: []}});
+  await until(() => !q('[data-tab="fleet"]'), 'the tab goes with the second printer');
+`);
 test('settings: Discard drops what was typed and shows the saved values', `
   await connect();
   await post({type: 'config', mode: 'automagic', stored: {}, version: 't', spooler: {}, automations: [],
@@ -3088,7 +3164,51 @@ test('Snapmaker Cloud: read-only status turns controls and E-stop off with the r
   for (const sel of ['[data-load="0"]', '[data-unload="0"]', '[data-edit="0"]']) assert(q(sel).disabled, sel + ' disabled');
   assert(text(byTest('heads-why')).includes(why), 'the reason is shown: ' + text(byTest('heads-why')));
   assert(q('[data-test="estop"]').disabled, 'E-stop off too: nothing can be sent');
+  assert(byTest('camera').disabled && text(q('.oui-camera')).includes(why), 'no camera that way, and it says why: ' + text(q('.oui-camera')));
+  await EXPERT();
+  await until(() => q('#console-cmd'), 'the console is on the expert dashboard');
+  assert(q('#console-cmd').disabled && text(byTest('console')).includes(why), 'the console is off and says why: ' + text(byTest('console')));
+  await tab('files');
+  await settle();
+  assert(text(byTest('files-read-only')).includes(why), 'the Files tab says why it is empty: ' + text(byTest('files-read-only')));
+  eq(cmds('folders').length + cmds('files').length + cmds('timelapses').length, 0, 'no file list is asked for');
+  assert(!byTest('timelapses'), 'no time-lapses card');
 `);
+test('multiACE preflight: opt-in is explicit and survives mode changes', PAGES_JS + `
+  await connect();
+  await post({type: 'config', mode: 'automagic', stored: {}, version: 't', spooler: {}, automations: [],
+    settings: {mode: 'automagic', multiace_preflight: false, multiace_text: {title: 'multiACE head-mode preflight',
+      enable: 'Prepare head-mode jobs', help: 'Experimental, off by default.', note: 'Send only stores; no loads.'}}});
+  await tab('settings');
+  await click(link('printing'));
+  const toggle = q('#multiace-preflight-toggle');
+  assert(toggle && !toggle.checked, 'off by default');
+  await click(toggle);
+  assert(q('#multiace-preflight-toggle').checked, 'explicit opt-in');
+  await click(q('[data-mode="expert"]'));
+  await click(q('[data-mode="automagic"]'));
+  assert(q('#multiace-preflight-toggle').checked, 'Automagic does not override explicit opt-in');
+  await click(byTest('save'));
+  eq(last('save_settings').settings.multiace_preflight, true, 'only explicit draft enables preflight');
+`);
+
+test('switch to the U1 Control tab after a print: offered only when OrcaSlicer can, off by default, saved when turned on', PAGES_JS + `
+  await connect();
+  const showCfg = (can, on) => post({type: 'config', mode: 'automagic', stored: {}, version: 't', spooler: {}, automations: [],
+    can_show_page: can, settings: {mode: 'automagic', show_tab_after_print: on}});
+  await showCfg(false, false);
+  await tab('settings');
+  await click(link('printing'));
+  assert(!byTest('show-tab-after-print'), 'an OrcaSlicer without show_page: no setting');
+  await showCfg(true, false);
+  await until(() => byTest('show-tab-after-print'), 'offered once OrcaSlicer can show the tab');
+  assert(!q('#show-tab-after-print').checked, 'off by default');
+  await click(q('#show-tab-after-print'));
+  assert(q('#show-tab-after-print').checked, 'turned on');
+  await click(byTest('save'));
+  eq(last('save_settings').settings.show_tab_after_print, true, 'the switch is saved');
+`);
+
 test('Snapmaker Cloud: the switch saves at once; the chip says what Snapmaker Orca shows', PAGES_JS + `
   await connect();
   const cloudCfg = on => post({type: 'config', mode: 'automagic', stored: {}, version: 't', spooler: {}, automations: [], settings: {mode: 'automagic',
