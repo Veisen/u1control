@@ -16,6 +16,11 @@
   `i18n_text_multiace.py`. Same behaviour; the build and the tests now refuse any module over 150 kB (U1-003).
 
 ### Fixed
+- **Spooler's stock and link changes work again with both plugins on the plugin mesh.** U1 Control now reads
+  Spooler's stock (low-stock and use-first marks included) and its Spoolman from Spooler's mesh entry, so the Spools
+  tab no longer falls back to its own read, a second OrcaSlicer window no longer says Spooler runs "in another
+  window", and Spooler sees a bind or unbind made in U1 Control at once. The joint tests now run against Spooler
+  v0.42.0 and with both plugins on the mesh (U1-001, U1-004, U1-005).
 - **Extended Firmware location mirror: manual Spoolman locations survive unrelated toolhead changes.** Changing the
   spool in one head no longer rewrites the location of a spool that stayed in another head, so a location you edited
   by hand stays. Duplicate spool ids on several heads are left alone instead of alternating, incomplete printer
