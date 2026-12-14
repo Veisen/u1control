@@ -50,7 +50,8 @@ nothing is sent. With the setting off (Expert), the file goes out with the toolh
 different material, an empty toolhead or a busy U1 is refused.
 
 Print setup runs when OrcaSlicer sends the print through the U1's print host (**Print** or **Send**).
-It does not run for **Export G-code** or for **Print** on the U1 Control Files page. With OrcaSlicer's
+It does not run for **Export G-code** or for **Print** on the U1 Control Files page (when the U1 still holds a toolhead
+map from an earlier print setup, that **Print** shows the map and asks first). With OrcaSlicer's
 **Use printer agents instead of print hosts** preference on, the same window opens from the printer agent
 (below). **Settings > Printing > Print setup** in the U1
 Control tab says whether your process preset runs it.
@@ -276,7 +277,8 @@ On every U1 slice u1control also fixes the G-code. Each fix can be turned off in
     on the printer and the closest spool is linked. For prints sent through the U1 print setup, each
     head's estimated filament use is recorded when the print finishes (stock firmware; see
     [the Spooler contract](spooler-contract.md#filament-use) for what is and isn't covered).
-  - With the Extended Firmware: the printer's touchscreen (Remote Screen), live, and tappable.
+  - With the Extended Firmware: the printer's touchscreen (Remote Screen), live, and tappable with a mouse or touch
+    (the keyboard can't operate it).
   - Resume or discard a print interrupted by a power cut, and see the printer's error list.
 - **Spools:** Spooler's stock, when Spooler runs in the same OrcaSlicer. Choose a toolhead on the left
   (T1 to T4, each with the spool that is in it), then **Link to T1** on a spool's row. Search, filter
@@ -309,6 +311,8 @@ On every U1 slice u1control also fixes the G-code. Each fix can be turned off in
   stays off and says why), Spoolman, the printer's print options, bed mesh, input shaper
   and flow calibration, the Extended Firmware's settings (web UI, camera, RFID system, Spoolman, Remote
   Screen, SSH and more) with restart Klipper, restart Moonraker and reboot, Spooler, and the connection.
+  The Extended Firmware card's texts (groups, settings, choices, descriptions and confirmations) are in Czech
+  for Czech and stay in English in every other language.
   While a print runs, firmware settings that restart Klipper or reboot the printer, Restart Klipper and
   Reboot wait until it ends ([which ones](firmware.md#firmware-settings-during-a-print)).
 
@@ -420,7 +424,8 @@ toolhead reports, and only if that preset is its own base:
    and Linux: the small **▾** arrow next to **File** at the top left of the window, then **Plugins**).
 2. Tick **Activate** and allow the background thread when OrcaSlicer asks.
 3. Select your Snapmaker U1 printer and enter its IP address (the Wi-Fi icon next to the printer name). Without it
-   OrcaSlicer offers only **Export G-code**; in Automagic mode u1control fills it in from its own Settings.
+   OrcaSlicer offers only **Export G-code**; in Automagic mode u1control fills it in from its own Settings in a
+   preset you saved. OrcaSlicer's own U1 preset is never changed: u1control shows the address to enter instead.
 4. In Automagic mode u1control adds **U1 print setup** to your U1 process preset. Save the preset to
    keep it. In Expert mode, add it yourself under **Process > Others > Slicing Pipeline Plugin**.
 

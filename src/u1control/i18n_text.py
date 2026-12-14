@@ -970,6 +970,21 @@ MESSAGES = {
         '%s ahora envía a la nueva dirección de red de la U1; guarde el perfil para conservarlo',
         '%s sendet jetzt an die neue Netzwerkadresse des U1; speichern Sie das Profil, um das beizubehalten',
         '%s 现在发送到 U1 的新网络地址；保存预设以保留此更改'),
+    "The U1 of %s moved: click the Wi-Fi icon next to the printer and enter %s": _m(
+        'A U1 de %s mudou de endereço: clique no ícone de Wi-Fi ao lado da impressora e digite %s',
+        'La U1 de %s cambió de dirección: haga clic en el icono de Wi-Fi junto a la impresora e introduzca %s',
+        'Der U1 von %s hat eine neue Adresse: Klicken Sie auf das WLAN-Symbol neben dem Drucker und geben Sie %s ein',
+        '%s 的 U1 已更换地址：点击打印机旁的 Wi-Fi 图标并输入 %s'),
+    "Allow the request OrcaSlicer shows, then send again": _m(
+        'Permita a solicitação que o OrcaSlicer mostra e envie novamente',
+        'Permita la solicitud que muestra OrcaSlicer y vuelva a enviar',
+        'Erlauben Sie die Anfrage, die OrcaSlicer anzeigt, und senden Sie dann erneut',
+        '允许 OrcaSlicer 显示的请求，然后重新发送'),
+    "The spools linked to %s were not moved to %s (%s): link them again on the toolhead cards": _m(
+        'Os carretéis vinculados a %s não foram movidos para %s (%s): vincule-os de novo nos cartões dos cabeçotes',
+        'Las bobinas vinculadas a %s no se movieron a %s (%s): vuelva a vincularlas en las tarjetas de los cabezales',
+        'Die mit %s verknüpften Spulen wurden nicht nach %s verschoben (%s): Verknüpfen Sie sie erneut auf den Druckkopfkarten',
+        '链接到 %s 的料卷未移到 %s（%s）：请在打印头卡片上重新链接'),
     # ------------------------------------------------------------ the setup guide (guide.py, wizard window)
     "Set up U1 Control": _m(
         "Configurar o U1 Control",
@@ -1111,6 +1126,16 @@ MESSAGES = {
         'la U1 aún tiene un mapa de cabezales de una impresión que no empezó; reinicie la U1 (o inicie y cancele cualquier impresión en ella) y vuelva a imprimir',
         'die U1 hat noch eine Druckkopf-Zuordnung von einem Druck, der nicht gestartet wurde; starten Sie die U1 neu (oder starten Sie einen beliebigen Druck darauf und brechen Sie ihn ab) und drucken Sie dann erneut',
         'U1 仍保留着一个未开始的打印的打印头映射；请重启 U1（或在其上启动并取消任意一次打印），然后再次打印'),
+    "the U1 holds the toolhead map %s from an earlier print setup; print again and confirm it, or restart the U1 to clear it": _m(
+        'a U1 tem o mapa de cabeças %s de uma configuração de impressão anterior; imprima de novo e confirme-o, ou reinicie a U1 para limpá-lo',
+        'la U1 tiene el mapa de cabezales %s de una configuración de impresión anterior; vuelva a imprimir y confírmelo, o reinicie la U1 para borrarlo',
+        'die U1 hat die Druckkopf-Zuordnung %s von einer früheren Druckeinrichtung; drucken Sie erneut und bestätigen Sie sie, oder starten Sie die U1 neu, um sie zu löschen',
+        'U1 仍保留着之前打印设置的打印头映射 %s；请再次打印并确认它，或重启 U1 以清除它'),
+    "%s is now at %s": _m(
+        '%s mudou para %s',
+        '%s cambió a %s',
+        '%s ist jetzt unter %s',
+        '%s 已移至 %s'),
     "The setup guide is already open.": _m(
         "O guia de configuração já está aberto.",
         "La guía de configuración ya está abierta.",

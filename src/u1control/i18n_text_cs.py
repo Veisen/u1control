@@ -3,6 +3,8 @@ the U1 is "tiskárna", so it takes feminine forms ("U1 je zaneprázdněná"). Pl
 Machine-assisted; a native speaker's review is welcome."""
 
 CS = {
+    'the U1 holds the toolhead map %s from an earlier print setup; print again and confirm it, or restart the U1 to clear it': 'U1 má mapu tiskových hlav %s z dřívějšího nastavení tisku; tiskni znovu a potvrď ji, nebo restartuj U1, aby se vymazala',
+    '%s is now at %s': '%s je teď na %s',
     "the U1 still holds a toolhead map from a print that didn't start; restart the U1 (or start and cancel any print on it), then print again": 'U1 má stále mapu tiskových hlav z tisku, který nezačal; restartuj U1 (nebo na ní spusť a zruš libovolný tisk) a pak tiskni znovu',
     "another service answers at Spoolman's address": 'na adrese Spoolmanu odpovídá jiná služba',
     "Spoolman's address wasn't found on the network": 'adresa Spoolmanu nebyla v síti nalezena',
@@ -262,6 +264,9 @@ CS = {
     "the U1 at %s asks for a login: type its API key (Moonraker's API key) and try again": "U1 na %s vyžaduje přihlášení: zadej její klíč API (klíč API Moonrakeru) a zkus to znovu",
     'the device at %s is not a Snapmaker U1': 'zařízení na %s není Snapmaker U1',
     "%s now sends to the U1's new network address; save the preset to keep it": '%s teď posílá na novou síťovou adresu U1; ulož profil, aby to zůstalo',
+    "The U1 of %s moved: click the Wi-Fi icon next to the printer and enter %s": "U1 z %s změnila adresu: klikni na ikonu Wi-Fi vedle tiskárny a zadej %s",
+    "Allow the request OrcaSlicer shows, then send again": "Povol požadavek, který OrcaSlicer zobrazí, a pak pošli znovu",
+    "The spools linked to %s were not moved to %s (%s): link them again on the toolhead cards": "Cívky propojené s %s nebyly přesunuty na %s (%s): propoj je znovu na kartách hlav",
     "Set up U1 Control": "Nastavit U1 Control",
     "Welcome": "Vítej",
     "U1 Control runs your Snapmaker U1 from OrcaSlicer over your local network: its status, camera, toolheads and files, and Print and Send from OrcaSlicer.": "U1 Control ovládá tvou Snapmaker U1 z OrcaSliceru přes místní síť: stav, kameru, hlavy a soubory a Tisk a odeslání z OrcaSliceru.",

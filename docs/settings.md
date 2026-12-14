@@ -26,7 +26,6 @@ plugin uses the same file. Change them on the **Settings** page of the U1 Contro
 | Bind a spool when a toolhead changes | `spoolman_auto` | on | on / off | Picks the closest Spoolman spool. |
 | Report filament use to Spoolman | `spoolman_report_usage` | on | on / off | Deducts each head's grams when a print finishes. |
 | Write the bound spool to the toolhead | `spoolman_write_printer` | on | on / off | Sends the spool's vendor, material and colour to the head. |
-| Mirror loaded spools to Spoolman location (Extended Firmware) | `spoolman_mirror_location` | off | on / off | Synchronizes unique ids on the first complete snapshot, then mirrors confirmed head changes to the spool's Spoolman location, `"<printer name> T<n>"`, whenever the printer reports a change (this page, an RFID scan, the touchscreen). A failed write is retried only while the printer still reports the same ids (at most four assignments and four clears); a change seen while Spoolman is down is not replayed, and an abandoned clear can leave a stale location. See [Spooler contract](spooler-contract.md). |
 | Print option: auto bed leveling | `bed_level` | on | on / off | Default for the print setup. |
 | Print option: flow calibration | `flow_calibrate` | on | on / off | Default for the print setup. |
 | Print option: time-lapse | `time_lapse_camera` | off | on / off | Default for the print setup. |
@@ -46,6 +45,7 @@ These settings are the same in Automagic and Expert mode.
 | multiACE preflight | `multiace_preflight` | off | on / off | Opt-in check of the heads before a multiACE print. Never turned on by Automagic. |
 | Spool selection | `multiace_select` | auto | auto / on mismatch / manual | How the preflight picks spools. Same in both modes. |
 | Colour tolerance | `multiace_tolerance` | exact | exact / near / material only | How close a colour must be (near: up to a colour difference of 25). Same in both modes. |
+| Mirror loaded spools to Spoolman location (Extended Firmware) | `spoolman_mirror_location` | off | on / off | Settings > Connection & Spoolman. Synchronizes unique ids on the first complete snapshot (retried until Spoolman answers once), then mirrors confirmed head changes to the spool's Spoolman location, `"<printer name> T<n>"`, whenever the printer reports a change (this page, an RFID scan, the touchscreen). A failed write is retried only while the printer still reports the same ids (at most four assignments and four clears); a change seen while Spoolman is down is not replayed, and an abandoned clear can leave a stale location. See [Spooler contract](spooler-contract.md). A choice made earlier in Expert mode is kept. |
 | AI control | `ai_control` | off per printer | off / pause and cancel / full | What an AI assistant may do per printer. See [mcp.md](mcp.md). |
 | Dashboard layouts | `dashboard` | page default | | Your named Dashboard layouts, saved by **Edit layout**. |
 | Stored pressure advance | `stored_pa` | off | on / off | Remembers whether you ticked the stored pressure advance in the print setup, so it starts on that choice next time. |
@@ -56,9 +56,9 @@ These settings are the same in Automagic and Expert mode.
 |---|---|---|
 | `host` | `""` | Printer address. Blank uses the address of the selected U1 printer preset. |
 | `api_key` | `""` | Moonraker API key, only when the printer requires one. Never sent to the page. |
-| `printer_name` | `Snapmaker U1` | Prefix of the Spoolman location that links a spool to a toolhead. Always ends in "U1". |
+| `printer_name` | `Snapmaker U1` | Prefix of the Spoolman location that links a spool to a toolhead. Always ends in "U1". Changing it moves the spools linked under the old name; if Spoolman can't be reached, a notice says to link them again. |
 | `spoolman_url` | `""` | Spoolman address. Blank uses the printer's own Spoolman link when it has one. |
-| `profile_overrides` | `{}` | Map from a tag to an exact OrcaSlicer filament preset, see below. |
+| `profile_overrides` | `{}` | Map from a tag to an exact OrcaSlicer filament preset, imported into `matches.json` once, see below. |
 | `printers` | `[]` | Saved U1s (`name`, `host`, `api_key`), see below. Empty: everything works as above. |
 | `active_printer` | `""` | Address of the printer in use; the tab and the next print setup start on it. |
 
@@ -153,8 +153,10 @@ There's no fallback to your LAN printer while Snapmaker Cloud is on; turn it off
 
 ## Profile overrides
 
-`profile_overrides` picks an exact filament preset for a tag, ahead of the automatic choice. Keys are
-checked in this order and are not case sensitive; a key only counts when the preset exists.
+To pin an exact filament preset for a tag, use **Change** on the toolhead card: the choice is kept in
+`matches.json` and wins over the automatic one. `profile_overrides` is read once: U1 Control imports it into
+`matches.json` the first time it matches presets and sets `overrides_migrated`; a key added or changed afterwards
+is ignored. Keys are checked in this order and are not case sensitive; a key only counts when the preset exists.
 
 ```json
 {

@@ -230,6 +230,7 @@ export const es: Record<MessageKey, string> = {
   'scr.connecting': 'Conectando con la pantalla…',
   'scr.hint': 'Haga clic en la imagen para tocar la pantalla táctil (pantalla remota del Extended Firmware).',
   'scr.alt': 'Pantalla táctil de la impresora: haga clic para tocar',
+  'scr.pointer': 'La pantalla remota necesita ratón o toque; el teclado no la maneja.',
 
   'heads.title': 'Cabezales',
   'heads.empty': 'Vacío',
@@ -452,6 +453,7 @@ export const es: Record<MessageKey, string> = {
   'confirm.delete.yes': 'Borrar',
   'confirm.print.text': '¿Imprimir {name} en {printer}? La asignación de cabezales y las opciones de impresión quedan como se fijaron por última vez en la impresora.',
   'confirm.print.yes': 'Iniciar impresión',
+  'confirm.print.map': 'La U1 aún tiene el mapa de cabezales {map} de una configuración de impresión anterior, y esta impresión lo sigue.',
 
   'console.title': 'Consola de G-Code',
   'console.placeholder': 'p. ej. M105 o GET_PRINT_TASK_CONFIG',
@@ -510,7 +512,7 @@ export const es: Record<MessageKey, string> = {
   'ps.on': 'La preparación de impresión de la U1 se ejecuta con el perfil de proceso «{preset}»: a cada impresión enviada a la U1 se le asignan sus filamentos a los cabezales.',
   'ps.chipOn': 'Activado',
   'ps.off': 'La preparación de impresión de la U1 no está en el perfil de proceso «{preset}», así que las impresiones van a la U1 sin elegir cabezales.',
-  'ps.offAuto': 'La añade una vez por sesión de OrcaSlicer, la primera vez que ve cada perfil de proceso de la U1; guarde el perfil para conservarla. También puede añadirla usted en Proceso > Otros > Plugin de la canalización de laminado y guardar el perfil.',
+  'ps.offAuto': 'La añade cuando selecciona un perfil de proceso de la U1, de nuevo tras Descartar en OrcaSlicer; guarde el perfil para conservarla. También puede añadirla usted en Proceso > Otros > Plugin de la canalización de laminado y guardar el perfil.',
   'ps.offManual': 'Añadirla automáticamente está desactivado: añádala en Proceso > Otros > Plugin de la canalización de laminado y guarde el perfil.',
   'ps.dialog.auto': 'La ventana se abre solo cuando hay que elegir: la primera impresión, un cabezal vacío u otro material, dos filamentos para un mismo cabezal, ningún material que coincida exactamente u opciones de impresión que la impresora no comunicó. En los demás casos la impresión se envía con los cabezales que U1 Control asignó por material y color. Para elegir los cabezales cada vez, cambie a Experto y ponga la ventana de preparación de la impresión en siempre.',
   'ps.dialog.always': 'La ventana se abre en cada impresión enviada a la U1.',
@@ -672,7 +674,7 @@ export const es: Record<MessageKey, string> = {
   'conn.printers': 'Impresoras',
   'conn.printersHelp': 'Varias U1 con un solo perfil de impresora: añada cada una aquí y cambie entre ellas con la elección de impresora arriba o en la preparación de la impresión.',
   'ai.title': 'Asistentes de IA',
-  'ai.help': 'Permite que un asistente de IA use U1 Control mediante el servidor MCP de OrcaSlicer 2.6 (Preferencias > General > Funciones de IA). Leer siempre está permitido; la elección de cada impresora decide el resto.',
+  'ai.help': 'Permite que un asistente de IA use U1 Control mediante el servidor MCP de OrcaSlicer 2.6 (Preferencias > General > Funciones de IA). Leer siempre está permitido, salvo la cámara, que necesita Pausar y cancelar o Completo; la elección de cada impresora decide el resto.',
   'ai.needs': 'Requiere OrcaSlicer 2.6 o posterior.',
   'ai.warn': 'Completo permite a quien llegue al servidor MCP de OrcaSlicer iniciar impresiones y calentar esta impresora sin nadie mirando. Ese servidor también pulsa botones aquí, incluida esta elección.',
   'ai.noPrinters': 'Primero añada una impresora en Impresoras.',

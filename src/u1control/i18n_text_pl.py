@@ -2,6 +2,8 @@
 "drukarka", so it takes feminine forms ("U1 jest zajęta"). Placeholders keep their order."""
 
 PL = {
+    'the U1 holds the toolhead map %s from an earlier print setup; print again and confirm it, or restart the U1 to clear it': 'U1 ma mapę głowic %s z wcześniejszego ustawienia wydruku; wydrukuj ponownie i ją potwierdź albo zrestartuj U1, aby ją wyczyścić',
+    '%s is now at %s': '%s jest teraz pod %s',
     "the U1 still holds a toolhead map from a print that didn't start; restart the U1 (or start and cancel any print on it), then print again": 'U1 wciąż ma mapę głowic z wydruku, który się nie rozpoczął; zrestartuj U1 (albo uruchom i anuluj na niej dowolny wydruk), a potem drukuj ponownie',
     "another service answers at Spoolman's address": 'pod adresem Spoolmana odpowiada inna usługa',
     "Spoolman's address wasn't found on the network": 'nie znaleziono adresu Spoolmana w sieci',
@@ -261,6 +263,9 @@ PL = {
     "the U1 at %s asks for a login: type its API key (Moonraker's API key) and try again": "U1 pod adresem %s wymaga logowania: wpisz jej klucz API (klucz API Moonrakera) i spróbuj ponownie",
     'the device at %s is not a Snapmaker U1': 'urządzenie pod adresem %s to nie Snapmaker U1',
     "%s now sends to the U1's new network address; save the preset to keep it": '%s wysyła teraz na nowy adres sieciowy U1; zapisz profil, żeby to zachować',
+    "The U1 of %s moved: click the Wi-Fi icon next to the printer and enter %s": "U1 z %s zmieniła adres: kliknij ikonę Wi-Fi obok drukarki i wpisz %s",
+    "Allow the request OrcaSlicer shows, then send again": "Zezwól na żądanie, które pokazuje OrcaSlicer, a potem wyślij ponownie",
+    "The spools linked to %s were not moved to %s (%s): link them again on the toolhead cards": "Szpule powiązane z %s nie zostały przeniesione do %s (%s): powiąż je ponownie na kartach głowic",
     "Set up U1 Control": "Skonfiguruj U1 Control",
     "Welcome": "Witaj",
     "U1 Control runs your Snapmaker U1 from OrcaSlicer over your local network: its status, camera, toolheads and files, and Print and Send from OrcaSlicer.": "U1 Control obsługuje twoją Snapmaker U1 z OrcaSlicera przez sieć lokalną: stan, kamerę, głowice i pliki oraz Drukuj i Wyślij z OrcaSlicera.",

@@ -231,6 +231,7 @@ export const de: Record<MessageKey, string> = {
   'scr.connecting': 'Verbindung zum Bildschirm wird hergestellt…',
   'scr.hint': 'Klicken Sie auf das Bild, um auf den Touchscreen zu tippen (Remote-Bildschirm der Extended Firmware).',
   'scr.alt': 'Touchscreen des Druckers: zum Tippen klicken',
+  'scr.pointer': 'Der Fernbildschirm braucht Maus oder Touch; mit der Tastatur lässt er sich nicht bedienen.',
 
   'heads.title': 'Werkzeugköpfe',
   'heads.empty': 'Leer',
@@ -453,6 +454,7 @@ export const de: Record<MessageKey, string> = {
   'confirm.delete.yes': 'Löschen',
   'confirm.print.text': '{name} auf {printer} drucken? Werkzeugkopf-Zuordnung und Druckoptionen bleiben so, wie sie zuletzt am Drucker eingestellt wurden.',
   'confirm.print.yes': 'Druck starten',
+  'confirm.print.map': 'Die U1 hat noch die Druckkopf-Zuordnung {map} von einer früheren Druckeinrichtung, und dieser Druck folgt ihr.',
 
   'console.title': 'G-Code-Konsole',
   'console.placeholder': 'z. B. M105 oder GET_PRINT_TASK_CONFIG',
@@ -511,7 +513,7 @@ export const de: Record<MessageKey, string> = {
   'ps.on': 'Die U1-Druckvorbereitung läuft für das Prozessprofil „{preset}“: Bei jedem an den U1 gesendeten Druck werden die Filamente den Werkzeugköpfen zugeordnet.',
   'ps.chipOn': 'Ein',
   'ps.off': 'Die U1-Druckvorbereitung ist nicht im Prozessprofil „{preset}“; Drucke gehen daher ohne Wahl der Werkzeugköpfe an den U1.',
-  'ps.offAuto': 'U1 Control fügt sie einmal pro OrcaSlicer-Sitzung hinzu, wenn es ein U1-Prozessprofil zum ersten Mal sieht; speichern Sie das Profil, um sie zu behalten. Sie können sie auch selbst unter Prozess > Sonstiges > Slicing-Pipeline-Plugin hinzufügen und das Profil speichern.',
+  'ps.offAuto': 'U1 Control fügt sie hinzu, wenn Sie ein U1-Prozessprofil wählen, auch erneut nach „Verwerfen“ in OrcaSlicer; speichern Sie das Profil, um sie zu behalten. Sie können sie auch selbst unter Prozess > Sonstiges > Slicing-Pipeline-Plugin hinzufügen und das Profil speichern.',
   'ps.offManual': 'Das automatische Hinzufügen ist aus: Fügen Sie sie unter Prozess > Sonstiges > Slicing-Pipeline-Plugin hinzu und speichern Sie das Profil.',
   'ps.dialog.auto': 'Das Fenster öffnet sich nur, wenn eine Entscheidung nötig ist: beim ersten Druck, bei einem leeren Werkzeugkopf oder anderem Material, bei zwei Filamenten für einen Werkzeugkopf, wenn kein Material genau passt oder wenn der Drucker Druckoptionen nicht gemeldet hat. Sonst wird der Druck mit den Werkzeugköpfen gesendet, die U1 Control nach Material und Farbe zugeordnet hat. Um die Werkzeugköpfe jedes Mal zu wählen, wechseln Sie zu Experte und stellen Sie das Fenster der Druckvorbereitung auf immer.',
   'ps.dialog.always': 'Das Fenster öffnet sich bei jedem an den U1 gesendeten Druck.',
@@ -673,7 +675,7 @@ export const de: Record<MessageKey, string> = {
   'conn.printers': 'Drucker',
   'conn.printersHelp': 'Mehrere U1 mit einem Druckerprofil: Fügen Sie jeden hier hinzu und wechseln Sie oben oder in der Druckvorbereitung über die Druckerauswahl zwischen ihnen.',
   'ai.title': 'KI-Assistenten',
-  'ai.help': 'Lässt einen KI-Assistenten U1 Control über den MCP-Server von OrcaSlicer 2.6 nutzen (Einstellungen > Allgemein > KI-Funktionen). Lesen ist immer erlaubt; den Rest legt die Wahl je Drucker fest.',
+  'ai.help': 'Lässt einen KI-Assistenten U1 Control über den MCP-Server von OrcaSlicer 2.6 nutzen (Einstellungen > Allgemein > KI-Funktionen). Lesen ist immer erlaubt, außer der Kamera, die Pausieren und abbrechen oder Vollständig braucht; den Rest legt die Wahl je Drucker fest.',
   'ai.needs': 'Benötigt OrcaSlicer 2.6 oder neuer.',
   'ai.warn': '„Vollständig“ lässt jeden, der den MCP-Server von OrcaSlicer erreicht, an diesem Drucker unbeaufsichtigt Drucke starten und heizen. Dieser Server drückt auch hier Schaltflächen, auch diese Wahl.',
   'ai.noPrinters': 'Fügen Sie zuerst unter Drucker einen Drucker hinzu.',

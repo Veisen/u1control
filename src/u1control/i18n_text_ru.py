@@ -3,6 +3,8 @@ page; the U1 is "принтер", so it takes masculine forms. Shared terms: п�
 таймлапс. Placeholders keep their order. Machine-assisted; a native speaker's review is welcome."""
 
 RU = {
+    'the U1 holds the toolhead map %s from an earlier print setup; print again and confirm it, or restart the U1 to clear it': 'U1 хранит карту головок %s от прежней настройки печати; запустите печать снова и подтвердите её или перезапустите U1, чтобы сбросить её',
+    '%s is now at %s': '%s: новый адрес %s',
     'U1 print setup already done for this G-code; nothing sent again': 'настройка печати U1 для этого G-code уже выполнена; повторно ничего не отправлено',
     'unknown top-cover fan %r': 'неизвестный вентилятор верхней крышки %r',
     'not supported by this firmware': 'не поддерживается этой прошивкой',
@@ -261,6 +263,9 @@ RU = {
     "the U1 at %s asks for a login: type its API key (Moonraker's API key) and try again": 'U1 по адресу %s запрашивает вход: введите его ключ API (ключ API Moonraker) и повторите попытку',
     'the device at %s is not a Snapmaker U1': 'устройство по адресу %s — не Snapmaker U1',
     "%s now sends to the U1's new network address; save the preset to keep it": '%s теперь отправляет на новый сетевой адрес U1; сохраните профиль, чтобы изменение осталось',
+    "The U1 of %s moved: click the Wi-Fi icon next to the printer and enter %s": "U1 из %s сменила адрес: нажмите значок Wi-Fi рядом с принтером и введите %s",
+    "Allow the request OrcaSlicer shows, then send again": "Разрешите запрос, который показывает OrcaSlicer, затем отправьте снова",
+    "The spools linked to %s were not moved to %s (%s): link them again on the toolhead cards": "Катушки, привязанные к %s, не перенесены в %s (%s): привяжите их заново на карточках печатающих головок",
     'Set up U1 Control': 'Настроить U1 Control',
     'Welcome': 'Добро пожаловать',
     'U1 Control runs your Snapmaker U1 from OrcaSlicer over your local network: its status, camera, toolheads and files, and Print and Send from OrcaSlicer.': 'U1 Control управляет вашим Snapmaker U1 из OrcaSlicer по локальной сети: состояние, камера, головки и файлы, а также «Печать» и «Отправить» из OrcaSlicer.',
