@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,7 +33,12 @@ class FetchingU1:
     def __init__(self, statuses, there):
         self.statuses, self.there, self.reads, self.sn = list(statuses), there, 0, SN
         self.account = FakeAccount({})
+        self.identity = self.account.identity
+        self.transfer = threading.Lock()
         self.modified = lambda u: float(u.reads)
+
+    def _check_account(self):
+        pass   # this fixture models one stable login
 
     def take_pull_news(self):   # this U1 sends no fetch notices: the status and the file tell
         return None
@@ -186,7 +192,7 @@ class DetailTextTests(unittest.TestCase):
                     self.assertNotEqual(i18n.tr(detail), detail)
 
     def test_the_details_are_passed_through_tr(self):
-        sources = "".join(open(os.path.join(ROOT, "src", "u1control", n), encoding="utf-8").read()
+        sources = "".join(Path(ROOT, "src", "u1control", n).read_text(encoding="utf-8")
                           for n in ("snapid.py", "cloudlink.py"))
         for detail in self.DETAILS:
             with self.subTest(detail=detail):

@@ -8,6 +8,7 @@ import socket
 import ssl
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -34,6 +35,11 @@ class FakeU1:
         self.statuses, self.meta, self.news, self.sn = list(statuses), meta, news, SN
         self.reads, self.calls, self._news = 0, [], None
         self.account = FakeAccount({})
+        self.identity = self.account.identity
+        self.transfer = threading.Lock()
+
+    def _check_account(self):
+        pass   # this fixture models one stable login
 
     def take_pull_news(self):
         news, self._news = self._news, None
@@ -109,6 +115,114 @@ class FetchTests(unittest.TestCase):
                     news={"state": "ready", "path": "1234_benchy.gcode"})
         self.assertEqual(self.upload(u1)["item"]["path"], "1234_benchy.gcode")
 
+    def test_ready_cannot_authorize_the_wrong_size_or_an_empty_metadata_response(self):
+        for meta in ({"size": 40, "modified": 1}, {}, {"size": True}):
+            with self.subTest(meta=meta):
+                u1 = FakeU1([{"state": "idle"}], lambda u, meta=meta: meta,
+                            news={"state": "ready", "path": "1234_benchy.gcode"})
+                with self.assertRaises(PrinterError):
+                    self.upload(u1)
+
+    def test_a_pathless_ready_does_not_identify_an_unchanged_file(self):
+        u1 = FakeU1([{"state": "idle"}], lambda u: {"size": 4, "modified": 1}, news={"state": "ready"})
+        with self.assertRaises(PrinterError):
+            self.upload(u1)
+
+    def test_lost_contact_during_the_first_read_is_not_proof_the_file_was_absent(self):
+        def meta(u):
+            if not u.reads:
+                raise cloudlink.CloudOffline("offline")
+            return {"size": 4, "modified": 1}
+
+        u1 = FakeU1([{"state": "idle"}], meta)
+        with self.assertRaises(cloudlink.CloudOffline):
+            self.upload(u1)
+        self.assertNotIn("server.files.pull", u1.calls)
+
+    def test_a_second_client_cannot_steal_a_pull_or_cancel_it(self):
+        u1 = FakeU1([{"state": "idle"}], lambda u: {"size": 4, "modified": u.reads})
+        second = cloudlink.Cloud(u1, "42")
+        call = u1.call
+
+        def overlap(method, params=None, timeout=None):
+            if method == "server.files.get_status":
+                u1.call = call
+                with self.assertRaisesRegex(PrinterError, "transfer"):
+                    second.upload(self.path, "second.gcode")
+                self.assertEqual(u1.account.uploads, [("42", "benchy.gcode")])
+            return call(method, params, timeout)
+
+        u1.call = overlap
+        self.upload(u1)
+        self.assertEqual(u1.calls.count("server.files.pull"), 1)
+        self.assertNotIn("server.files.cancel_pull", u1.calls)
+        second.upload(self.path, "second.gcode")
+        self.assertEqual(u1.calls.count("server.files.pull"), 2)
+
+    def test_cancelling_during_the_initial_file_check_never_starts_a_pull(self):
+        u1 = FakeU1([{"state": "idle"}], lambda u: {"size": 4, "modified": u.reads})
+        with self.assertRaises(cloudlink.UploadCancelled):
+            cloudlink.Cloud(u1, "42").upload(self.path, "benchy.gcode",
+                                            cancelled=lambda: "server.files.metadata" in u1.calls)
+        self.assertNotIn("server.files.pull", u1.calls)
+
+    def test_a_replaced_upload_does_not_start_after_the_printer_check(self):
+        for changed in ({"modified": 3}, {"size": 30}, {"uuid": "replacement"}, {"sha256": "other"}, None):
+            with self.subTest(changed=changed):
+                meta = {"size": 4, "modified": 2, "uuid": "id", "sha256": "digest"}
+                u1 = FakeU1([{"state": "idle"}], lambda u, meta=meta: meta if u.reads else None)
+                cloud = cloudlink.Cloud(u1, "42")
+                cloud.upload(self.path, "benchy.gcode")
+                u1.meta = lambda u, m=meta, v=changed: None if v is None else {**m, **v}
+                with self.assertRaises(PrinterError):
+                    cloud.print_start("benchy.gcode")
+                self.assertNotIn("printer.print.start", u1.calls)
+
+    def test_cancel_during_the_final_upload_check_still_prevents_start(self):
+        u1 = FakeU1([{"state": "idle"}], lambda u: {"size": 4, "modified": u.reads})
+        cloud = cloudlink.Cloud(u1, "42")
+        cancelled = False
+        cloud.upload(self.path, "benchy.gcode", cancelled=lambda: cancelled)
+
+        def check(u):
+            nonlocal cancelled
+            cancelled = True
+            return {"size": 4, "modified": u.reads}
+
+        u1.meta = check
+        with self.assertRaises(cloudlink.UploadCancelled):
+            cloud.print_start("benchy.gcode")
+        self.assertNotIn("printer.print.start", u1.calls)
+
+    def test_the_upload_receipt_path_checks_cancellation_and_file_identity(self):
+        for action in ("cancel", "replace", "unchanged"):
+            with self.subTest(action=action):
+                u1 = FakeU1([{"state": "idle"}], lambda u: {"size": 4, "modified": u.reads, "uuid": "a"})
+                cloud = cloudlink.Cloud(u1, "42")
+                abort = False
+                saved = cloud.upload(self.path, "benchy.gcode", cancelled=lambda: abort)["item"]["path"]
+                self.assertEqual(saved, "1234_benchy.gcode")
+                abort = action == "cancel"
+                if action == "replace":
+                    u1.meta = lambda u: {"size": 4, "modified": u.reads, "uuid": "b"}
+                if action == "unchanged":
+                    with mock.patch.object(cloud, "ws_call", wraps=cloud.ws_call) as call:
+                        cloud.print_start(saved)
+                        call.assert_called_with("printer.print.start", {"filename": saved})
+                    self.assertEqual(u1.calls.count("server.files.metadata"), 3)
+                else:
+                    with self.assertRaises(cloudlink.UploadCancelled if abort else PrinterError):
+                        cloud.print_start(saved)
+                    self.assertNotIn("printer.print.start", u1.calls)
+
+    def test_a_stable_upload_and_an_unrelated_file_can_still_start(self):
+        u1 = FakeU1([{"state": "idle"}], lambda u: {"size": 4, "modified": u.reads})
+        cloud = cloudlink.Cloud(u1, "42")
+        cloud.upload(self.path, "benchy.gcode")
+        cloud.print_start("benchy.gcode")
+        cloud.print_start("other.gcode")
+        self.assertEqual(u1.calls.count("printer.print.start"), 2)
+
     def test_without_notices_an_idle_u1_is_given_up_on_soon(self):   # U1-006 fallback
         u1 = FakeU1([{"state": "idle"}], lambda u: None)
         with self.assertRaises(PrinterError) as e:
@@ -137,7 +251,7 @@ class FetchTests(unittest.TestCase):
     def test_upload_progress_is_reported_during_the_put(self):   # U1-055
         seen = []
 
-        def upload(device_id, path, name, cancelled=None, progress=None):
+        def upload(device_id, path, name, cancelled=None, progress=None, *, session=None, check=None):
             progress(2, 4)
             return "https://files.example.com/u/1234_benchy.gcode"
         u1 = FakeU1([{"state": "idle"}], lambda u: None, news={"state": "ready", "path": "1234_benchy.gcode"})
@@ -291,14 +405,14 @@ class PluginTests(unittest.TestCase):
         snap = self.ns["snapcloud"]
         for state in ("not_running", "no_access"):
             with mock.patch.object(snap.Gateway, "state", lambda self, s=state: {"state": s, "name": ""}):
-                chip = self.ns["cloud_state"](types.SimpleNamespace(signed_in=False))
+                chip = self.ns["cloud_state"](types.SimpleNamespace(signed_in=False), gateway=True)
             self.assertEqual(chip["text"], snap.SIGN_IN_HERE)
         with mock.patch.object(snap.Gateway, "state", lambda self: {"state": "no_printer", "name": ""}):
-            chip = self.ns["cloud_state"](types.SimpleNamespace(signed_in=False))
+            chip = self.ns["cloud_state"](types.SimpleNamespace(signed_in=False), gateway=True)
         self.assertEqual(chip["text"], snap.NO_PRINTER, "Snapmaker Orca found: its own words")
 
     def test_snapmaker_orcas_lock_is_asked_for_only_while_signed_out(self):   # U1-053
-        self.store.update({"snapmaker_cloud": True})
+        self.store.update({"snapmaker_cloud": True, "snapmaker_gateway": True})
         with mock.patch.dict(self.ns, cloud_account=lambda: types.SimpleNamespace(signed_in=True)):
             self.assertEqual(self.ns["cloud_reads"](self.page), [])
         with mock.patch.dict(self.ns, cloud_account=lambda: types.SimpleNamespace(signed_in=False)):

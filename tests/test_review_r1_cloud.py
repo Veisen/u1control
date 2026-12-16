@@ -63,6 +63,7 @@ class LinkSessionTests(unittest.TestCase):
         folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, folder, True)
         self.link = cloudlink.Link(self.account, SN, folder, client_factory=lambda *a, **kw: FakeMqtt(self, *a, **kw))
+        self.addCleanup(self.link.close)
         for name in ("_context", ):
             patch = mock.patch.object(cloudlink.Link, name, lambda link, cert: None)
             patch.start()
@@ -144,7 +145,13 @@ class KeepaliveTests(unittest.TestCase):
 class FakeCloudPrinter:
     def __init__(self, statuses):
         self.statuses, self.calls, self.sn = iter(statuses), [], SN
+        self.account = FakeAccount({})
+        self.identity = self.account.identity
+        self.transfer = threading.Lock()
         self.meta = lambda: {}
+
+    def _check_account(self):
+        pass   # this fixture models one stable login
 
     def take_pull_news(self):   # no fetch notices: the status and the file tell
         return None
@@ -170,7 +177,6 @@ class CloudUploadTests(unittest.TestCase):
 
     def cloud(self, statuses):
         link = FakeCloudPrinter(statuses)
-        link.account = FakeAccount({})
         return cloudlink.Cloud(link, "42"), link
 
     def test_a_failed_fetch_is_never_taken_for_a_finished_one(self):
@@ -251,17 +257,18 @@ class CloudPrintSetupTests(PluginCase):
         self.orca = fakes.install_orca(preset={"name": "My U1", "printer_model": "Snapmaker U1",
                                                "slicing_pipeline_plugin": '"U1 print setup"'})
         self.ns = fakes.load_wheel(self.artifact)
+        self.addCleanup(fakes.unload_page, self, self.ns)
         self.ns["log"] = lambda *a: None
         self.ns["bridge"].DEFAULT_PORT = 0
         self.cap = self.ns["U1PrintSetup"]()
         self.store = self.ns["get_store"](self.cap)
         self.store.update({**CLOUD, "print_dialog": False, "spoolman_url": "http://spoolman.test:7912"})
         self.ns["sync_bridge"]()
-        self.addCleanup(self.ns["stop_bridge"])
         self.port, self.key = self.ns["_bridge"].port, self.ns["bridge_key"]()
         self.client = self.ns["Moonraker"](self.fake.host, "", timeout=10)
         self.client.hostname, self.client.remote = "Shop", True
-        self.client.link = types.SimpleNamespace(sn=SN)   # as cloudlink.Cloud: the account's U1
+        self.client.device_id = "42"
+        self.client.link = types.SimpleNamespace(sn=SN, since=12, identity=("global", "user@example.invalid", 12))
 
     def run_setup(self):
         ctx = types.SimpleNamespace(step="post", gcode_path=self.path, host="OctoPrint", output_name="part.gcode",
@@ -271,13 +278,15 @@ class CloudPrintSetupTests(PluginCase):
 
     def test_the_print_setup_uses_the_cloud_printer_and_no_lan_route(self):
         from test_no_agent_mode import post
-        with mock.patch.dict(self.ns, {"cloud_client": lambda cfg: self.client}):
+        with mock.patch("u1control.cloud_client", lambda cfg: self.client):
             result = self.run_setup()
             self.assertEqual(result.status, "success", result.message)
             self.assertIn("SET_PRINT_EXTRUDER_MAP", " ".join(self.fake.scripts))
             with open(self.path) as f:   # the account's U1 by an opaque id (U1-056), never a LAN address or its serial
                 last = f.read().splitlines()[-1]
-            self.assertEqual(last, self.ns["bridge"].route_line(snapcloud.HOST + "/" + SN, self.key, snapcloud.HOST + "/"))
+            target = self.ns["cloud_route"](self.client)
+            self.assertEqual(last, self.ns["bridge"].route_line(target, self.key, snapcloud.HOST + "/"))
+            self.assertNotIn("user@example.invalid", last)
             self.assertNotIn(SN, last)
             with open(self.path, "rb") as f:
                 self.assertEqual(post(self.port, self.key, f.read(), True)[0], 201)
@@ -286,7 +295,7 @@ class CloudPrintSetupTests(PluginCase):
         self.assertEqual(job.host, self.ns["usage"].printer_ident(snapcloud.HOST + "/" + SN))   # its own, by serial
 
     def test_signed_out_says_so_before_anything_is_sent(self):
-        with mock.patch.dict(self.ns, {"cloud_client": lambda cfg: None}):
+        with mock.patch("u1control.cloud_client", lambda cfg: None):
             result = self.run_setup()
         self.assertEqual(result.status, "failure")
         self.assertIn("Signed out of Snapmaker", result.message)
@@ -356,6 +365,7 @@ class AgentCloudTests(PluginCase):
         self.preset = {"name": "My U1", "printer_model": "Snapmaker U1", "print_host": "127.0.0.1:8766"}   # the bridge
         self.orca = fakes.install_orca(preset=self.preset)
         self.ns = fakes.load_wheel(self.artifact)
+        self.addCleanup(fakes.unload_page, self, self.ns)
         self.ns["log"] = lambda *a: None
         self.ns["U1Control"]().register_capabilities()
         self.agent = self.ns["U1Agent"]()
@@ -371,7 +381,7 @@ class AgentCloudTests(PluginCase):
 
     def test_the_agent_reaches_the_cloud_printer(self):
         self.assertEqual(self.agent._announce_host(), snapcloud.HOST)
-        with mock.patch.dict(self.ns, {"cloud_client": lambda cfg: self.client}):
+        with mock.patch("u1control.cloud_client", lambda cfg: self.client):
             conn = self.orca.printer_agent.PrinterConnectionParams(dev_id="u1", host=snapcloud.HOST)
             self.assertEqual(self.agent.connect_printer(conn), 0)
             self.assertTrue(wait_for(lambda: self.agent.view is not None))
@@ -402,6 +412,7 @@ class PagePluginTests(PluginCase):
     def setUp(self):
         fakes.install_orca(preset={"name": "My U1", "printer_model": "Snapmaker U1", "print_host": "10.0.0.5"})
         self.ns = fakes.load_wheel(self.artifact)
+        self.addCleanup(fakes.unload_page, self, self.ns)
         self.ns["log"] = lambda *a: None
         self.page, self.posted = self.ns["U1ControlPage"](), []
         self.page.post_message = self.posted.append
@@ -413,7 +424,7 @@ class PagePluginTests(PluginCase):
 
     def test_links_open_in_the_system_browser_and_only_ours(self):
         opened = []
-        with mock.patch.dict(self.ns, {"_open_in_browser": opened.append}):
+        with mock.patch("u1control._open_in_browser", opened.append):
             self.page.on_message({"type": "open_url", "id": 1, "url": "https://github.com/bloodf/u1control/issues"})
             self.assertEqual(self.reply(1)["result"], {"opened": True})
             for i, bad in enumerate(("https://evil.example.com/", "javascript:alert(1)", "file:///etc/passwd",
@@ -423,7 +434,7 @@ class PagePluginTests(PluginCase):
         self.assertEqual(opened, ["https://github.com/bloodf/u1control/issues"])
 
     def test_a_browser_that_does_not_start_is_said(self):
-        with mock.patch.dict(self.ns, {"_open_in_browser": mock.Mock(side_effect=PermissionError("denied"))}):
+        with mock.patch("u1control._open_in_browser", mock.Mock(side_effect=PermissionError("denied"))):
             self.page.on_message({"type": "open_url", "id": 1, "url": "https://github.com/bloodf/spooler"})
         self.assertEqual(self.reply(1)["result"], {"opened": False})
 

@@ -12,6 +12,7 @@ export type Phase = 'connecting' | 'connected' | 'noTarget' | 'unreachable';
  *  address), new. needs_allow: OrcaSlicer has not let U1 Control reach that address yet (its dialog on Add); needs_key:
  *  its Moonraker asks for a login (401/403), so Add sends the API key typed in. */
 export interface Found { ip: string; name: string; state: 'saved' | 'moved' | 'new'; needs_allow: boolean; needs_key?: boolean }
+export const offerId = (f: Found) => JSON.stringify([f.ip, f.name, f.state, f.needs_allow, !!f.needs_key]);
 /** A saved U1 with an API key found at another address: held until the owner accepts it in the banner (its key is
  *  never sent there before). Its words come from the plugin, translated (the page's size budget). */
 export interface HeldMove { name: string; old: string; ip: string; text: string; yes: string; no: string }
@@ -114,6 +115,8 @@ export const fwText = computed(() => {
   return s.info.firmware.kind === 'extended' ? t('fw.extended', { version: v })
     : s.info.firmware.kind === 'stock' ? t('fw.stock', { version: v }) : t('fw.unknown');
 });
+/** Start in the account settings when Cloud is selected, even before the first connection. */
+export const cloudSetup = computed(() => s.phase === 'noTarget' && s.config?.settings.snapmaker_cloud === true);
 export const targetKnown = computed(() => s.phase === 'connected' || s.phase === 'unreachable');
 export const statusAge = computed(() => (s.statusAt ? (s.now - s.statusAt) / 1000 : Infinity));
 /** Last known values of a printer the page no longer hears from: drawn grey, never as live. */
@@ -151,6 +154,37 @@ export const controlsOff = computed(() => {
 /** E-stop stays usable for a known printer even when its status is offline or late (urgent path, no queue). */
 export const estopReason = computed(() => (readOnly.value ? readOnly.value : targetKnown.value ? '' : s.phase === 'noTarget' ? t('reason.noTarget') : t('reason.waiting')));
 export const busy = computed(() => !!s.status?.busy);
+type ActivePrint = Pick<Status, 'state' | 'filename' | 'job_id' | 'total_duration' | 'print_duration'>;
+
+/** A later job can reuse the same path. Once the original has ended, the question stays obsolete. */
+export async function confirmCancel(printer: string, read: () => ActivePrint | null | undefined) {
+  const first = read(), epoch = s.epoch;
+  if (!first || !['printing', 'paused'].includes(first.state)) return;
+  const filename = first.filename ?? '', jobId = first.job_id;
+  let total = first.total_duration, elapsed = first.print_duration, changed = false;
+  const check = (now: ActivePrint | null | undefined) => {
+    if (!now || now.job_id !== jobId || !['printing', 'paused'].includes(now.state) || (now.filename ?? '') !== filename ||
+        (total != null && (now.total_duration == null || now.total_duration < total)) ||
+        (elapsed != null && (now.print_duration == null || now.print_duration < elapsed))) {
+      changed = true;
+    } else {
+      total = now.total_duration;
+      elapsed = now.print_duration;
+    }
+  };
+  const stop = watch(read, check, { flush: 'sync' });
+  try {
+    if (!await ask({ title: t('confirm.cancel.title'), text: t('confirm.cancel.text', { printer }) + (filename ? '\n' + filename : ''),
+      yes: t('confirm.cancel.yes'), no: t('confirm.cancel.no'), danger: true })) return;
+    check(read());
+    if (changed || !jobId || !filename || epoch !== s.epoch) {
+      tracker.notify('info', t('confirm.cancel.changed'));
+      return;
+    }
+    return { filename, job_id: jobId };
+  } finally { stop(); }
+}
+
 /** Same question and urgent path from the app bar on every tab: one press away, never queued behind another command. */
 export async function estop(): Promise<void> {
   if (!await ask({ title: t('confirm.estop.title'), text: t('confirm.estop.text', { printer: printerName.value }),
@@ -186,11 +220,14 @@ export const leftMap = computed(() => {
 });
 /** Files > Print and Print again: asked first; a left-over toolhead map is shown in the question and, once accepted,
  *  sent back so the plugin starts it only on that very map (U1-039). */
-export async function printFile(label: string, name: string, path: string): Promise<void> {
-  const map = leftMap.value;
+export async function printFile(label: string, name: string, path: string, revision?: string): Promise<void> {
+  const epoch = s.epoch, map = leftMap.value;
+  const confirmed = map ? s.status?.extruder_map?.slice(0, 4) : undefined;
   const text = t('confirm.print.text', { name, printer: printerName.value }) + (map ? ' ' + t('confirm.print.map', { map }) : '');
   if (!await ask({ title: label, text, yes: t('confirm.print.yes'), no: t('common.goBack') })) return;
-  await run({ key: 'print', label, cmd: 'print_file', args: { path, ...(map ? { extruder_map: s.status?.extruder_map?.slice(0, 4) } : {}) },
+  if (epoch !== s.epoch) return;
+  if (map !== leftMap.value) { tracker.notify('info', t('confirm.print.changed')); return; }
+  await run({ key: 'print', label, cmd: 'print_file', args: { path, revision, ...(confirmed ? { extruder_map: confirmed } : {}) },
     okText: t('ok.print'), timeoutMs: 60000 });
 }
 /** Why the guided toolhead commands (Edit, Load, Unload) are off, or ''. */
@@ -198,6 +235,10 @@ export const guidedWhy = computed(() => controlsOff.value || (busy.value ? t('re
 
 function reset(): void {
   s.epoch++;
+  // The new printer gets its own read and link controls. Tracker finishes by request identity, so an old
+  // answer cannot clear the next request with the same key. Commands already sent are never retried here.
+  for (const key of tracker.pending.keys()) if (key === 'spools' || key.startsWith('bind:')) tracker.pending.delete(key);
+  clearMatches();
   Object.assign(s, { info: null, error: '', offline: '', offlineKind: '', seenAt: 0, status: null, statusAt: 0, history: {}, historyAt: 0, spools: [], bindings: {}, spoolsVia: '',
     spoolsError: '', spoolsLoaded: false, spoolsStale: false, binding: 0, frame: '', camError: '', screen: '', screenError: '', usageError: '' });
   if (s.stock) s.stock = { ...s.stock, bindings: {}, same_spoolman: null, usage: 'unknown' };
@@ -232,16 +273,31 @@ export async function syncProject(): Promise<void> {
 
 // ------------------------------------------------------------------ toolhead presets (filmatch)
 // Read again whenever what a toolhead holds changes (filament, RFID tag, linked spool); Change remembers another preset.
+let matchSeq = 0;
+function clearMatches(): void {
+  matchSeq++;
+  s.matches = {};
+  s.matchBusy = false;
+}
 const takeMatches = (r: any) => { s.matches = Object.fromEntries(((r?.matches ?? []) as PresetMatch[]).map(m => [String(m.head), m])); };
 export async function loadMatches(): Promise<void> {
-  try { takeMatches(await bridge.request({ type: 'preset_matches' })); } catch { /* the cards just show no preset line */ }
+  if (s.matchBusy) return;   // an explicit choice for these heads takes priority
+  const mine = ++matchSeq;
+  try {
+    const r = await bridge.request({ type: 'preset_matches' });
+    if (mine === matchSeq) takeMatches(r);
+  } catch { /* new material has no preset line until a lookup succeeds */ }
 }
 export async function pickPreset(head: number, name: string | null): Promise<void> {
   if (s.matchBusy) return;
+  const mine = ++matchSeq;
   s.matchBusy = true;
-  try { takeMatches(await bridge.request({ type: 'preset_pick', head, name })); }
-  catch (e) { tracker.notify('error', t('msg.failed', { action: t('match.change'), error: message(e) })); }
-  finally { s.matchBusy = false; }
+  try {
+    const r = await bridge.request({ type: 'preset_pick', head, name });
+    if (mine === matchSeq) takeMatches(r);
+  } catch (e) {
+    if (mine === matchSeq) tracker.notify('error', t('msg.failed', { action: t('match.change'), error: message(e) }));
+  } finally { if (mine === matchSeq) s.matchBusy = false; }
 }
 const holds = () => JSON.stringify([(s.status?.heads ?? []).map(h => [h.loaded, h.type, h.vendor, h.sub_type, h.colour]),
   (s.status?.rfid ?? []).map(g => g && [g.uid, g.sku, g.vendor, g.manufacturer, g.type, g.sub_type]), s.bindings]);
@@ -290,11 +346,12 @@ export async function findPrinters(force = false): Promise<void> {
 /** The user picked a found U1: OrcaSlicer asks about its address first when needed, then it is saved and used (the
  *  plugin says hello again). */
 export async function addFound(f: Found, apiKey = ''): Promise<void> {
-  if (s.adding) return;
+  const id = offerId(f);
+  if (s.adding || !s.found.some(x => offerId(x) === id)) return;
   s.adding = f.ip;
   try {
-    await bridge.request({ type: 'discover_add', ip: f.ip, use: true, api_key: apiKey.trim() }, 30000);
-    s.found = s.found.map(x => (x.ip === f.ip ? { ...x, state: 'saved', needs_allow: false, needs_key: false } : x));
+    await bridge.request({ type: 'discover_add', ip: f.ip, offer: { ...f }, use: true, api_key: f.needs_key ? apiKey.trim() : '' }, 30000);
+    s.found = s.found.map(x => (offerId(x) === id ? { ...x, state: 'saved', needs_allow: false, needs_key: false } : x));
   } catch (e) {
     tracker.notify('error', t('msg.failed', { action: t('found.use'), error: message(e) }));
   } finally {
@@ -305,15 +362,17 @@ export async function addFound(f: Found, apiKey = ''): Promise<void> {
 /** Link (or, with null, unlink) a spool: the page shows it at once, `go` asks the plugin; on a refusal the old links come
  *  back and Spoolman is read again. */
 let bindSeq = 0;
-export async function relink(head: number, spool: number | null, go: () => Promise<{ ok: boolean; result?: any }>): Promise<void> {
-  const before = s.bindings;
+export async function relink(head: number, spool: number | null, go: () => Promise<{ ok: boolean; result?: any }>): Promise<boolean> {
+  const before = s.bindings, epoch = s.epoch;
   bindSeq++; s.binding++;
   s.bindings = withLink(before, head, spool);
   try {
     const r = await go();
+    if (epoch !== s.epoch) return false;
     if (r.ok) { s.bindings = r.result.bindings; void loadMatches(); }   // the preset matches follow the link
     else { s.bindings = before; void loadSpools(true); }
-  } finally { s.binding--; }
+    return r.ok;
+  } finally { if (epoch === s.epoch) s.binding--; }
 }
 
 /** Spools and toolhead links from Spoolman; false when the read failed. */
@@ -445,7 +504,10 @@ export function start(): () => void {
   const offCfg = onConfig(m => { const v = cleanEvery(m.settings?.spoolman_refresh_s); if (v !== s.refreshS) { s.refreshS = v; auto.restart(); } });
   // Spooler says right away when it linked or unlinked a spool (its presence's "links"): re-read without waiting.
   const offLinks = watch(() => s.stock?.spooler?.links, (now, was) => { if (was !== undefined && now !== was) void loadSpools(true); });
-  const offHolds = watch(holds, (now, was) => { if (now !== was && s.status && !s.binding) void loadMatches(); });
+  const offHolds = watch(holds, () => {
+    clearMatches();
+    if (s.status && !s.binding) void loadMatches();
+  });
   void hello();
   return () => { off(); offCfg(); offLinks(); offHolds(); auto.stop(); document.removeEventListener('visibilitychange', onVis); timers.forEach(clearInterval); };
 }

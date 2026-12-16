@@ -482,6 +482,7 @@ class PluginAgentTests(unittest.TestCase):
         self.ns = fakes.load_wheel(self.artifact)
         self.ns["U1Control"]().register_capabilities()
         self.agent = self.ns["U1Agent"]()
+        self.addCleanup(fakes.unload_page, self, self.ns)
         self.addCleanup(self.agent.on_unload)
         fd, self.path = tempfile.mkstemp(suffix=".gcode")
         with os.fdopen(fd, "w", newline="") as f:
@@ -763,6 +764,70 @@ class PluginAgentTests(unittest.TestCase):
         self.assertEqual((reply["sequence_id"], reply["result"]), ("9", "success"))
         self.assertEqual(self.agent.send_message_to_printer("u1", json.dumps({"print": {"command": "calibration"}}), 0, 0),
                          agent.UNSUPPORTED)
+
+    def test_agent_resolves_only_a_unique_active_spool_even_without_the_tab(self):
+        self.agent.client = object()
+        self.ns["_service"] = None
+        active = {"id": 7, "location": "Studio U1 T3"}
+        conflict = dict(active, location="Shelf")
+        spare = {"id": 8, "location": "U1 T3"}
+        with mock.patch.object(self.ns["sm"], "Spoolman") as smc:
+            for rows in ([conflict, active, spare], [active, conflict], [active, dict(conflict, archived=True)]):
+                smc.return_value.spools.return_value = rows
+                self.agent._load_links("http://stock.invalid", "Studio U1")
+                view = self.agent._bound_spools()
+                self.assertEqual({h: s["id"] for h, s in view.items()}, {2: 7} if rows[-1].get("archived") else {})
+
+    def test_fresh_empty_tab_invalidates_the_agents_older_links(self):
+        import threading
+        import types
+        self.agent.host = self.fake.host
+        self.agent._links = ([{"id": 7}], {2: 7})
+        tab = types.SimpleNamespace(lock=threading.RLock(), target=types.SimpleNamespace(host=self.fake.host),
+                                    spools=[], bindings={}, spools_fresh=False)
+        with mock.patch.dict(self.ns, _service=tab):
+            self.assertEqual(self.agent._bound_spools(), {2: {"id": 7}})
+            tab.spools_fresh = True
+            self.assertEqual(self.agent._bound_spools(), {})
+
+    def test_the_agents_own_spool_lookup_uses_the_selected_proxy_path(self):
+        a = "https://duo.invalid:8443/U1-A"
+        printers = [{"host": a, "name": "East U1"}, {"host": a[:-1] + "B", "name": "West U1"}]
+        self.ns["get_store"](self.agent).update({"printers": printers, "printer_name": "Default U1"})
+        self.agent.host, self.agent.base, self.agent.client = self.ns["host_of"](a), a, object()
+        with mock.patch.object(self.agent, "_load_links") as read:
+            self.agent._refresh_catalog()
+            self.assertTrue(wait_for(lambda: read.called))
+            self.assertEqual(read.call_args.args[1], "East U1")
+            self.assertIn("West U1", read.call_args.args[2])
+
+    def test_a_deferred_lookup_never_reads_an_old_location_through_a_new_connection(self):
+        self.agent.client = object()
+        with mock.patch.object(self.ns["sm"], "Spoolman") as smc:
+            self.agent._load_links("http://stock.invalid", "East U1", expected=object())
+            smc.assert_not_called()
+        self.assertEqual(self.agent._links, ([], {}))
+
+    def test_tab_links_are_scoped_to_the_proxy_route_or_cloud_serial(self):
+        import threading
+        import types
+        cloud = self.ns["snapcloud"].HOST
+        self.agent._links = ([{"id": 7}], {2: 7})
+        tab = types.SimpleNamespace(lock=threading.RLock(), spools=[{"id": 8}], bindings={2: 8})
+        a = "https://duo.invalid:8443/U1-A"
+        with mock.patch.dict(self.ns, _service=tab):
+            for base, tab_host, serial, expected in (
+                (a, a + "/", "", 8), (a, a.lower(), "", 7), (a, a[:-1] + "B", "", 7),
+                (a, "duo.invalid:8443", "", 7), (a, a.replace("8443", "9443"), "", 7),
+                ("http://duo.invalid:8100", "http://duo.invalid:8200", "", 7),
+                ("http://duo.invalid", "http://duo.invalid:8200", "", 7),
+                (cloud, cloud, "printer-A", 8), (cloud, cloud, "printer-B", 7), (cloud, cloud, "", 7),
+            ):
+                with self.subTest(base=base, tab=tab_host, serial=serial):
+                    tab.target = types.SimpleNamespace(host=tab_host, serial=serial)
+                    self.agent.host, self.agent.base = self.ns["host_of"](base), self.ns["base_url"](base)
+                    self.agent.client = types.SimpleNamespace(link=types.SimpleNamespace(sn="printer-A"))
+                    self.assertEqual(self.agent._bound_spools(), {2: {"id": expected}})
 
     def test_linked_toolhead_reports_its_spooler_preset_id(self):
         """OrcaSlicer's sync from AMS matches presets on tray_info_idx: a toolhead linked to a Spoolman spool carries

@@ -13,7 +13,7 @@ plugin uses the same file. Change them on the **Settings** page of the U1 Contro
 | Setting | Key | Automagic value | Choices | What it does |
 |---|---|---|---|---|
 | Add "U1 print setup" to U1 process presets | `auto_add_pipeline` | on | on / off | Adds it to the Slicing Pipeline Plugin setting of your U1 process preset, and gives a U1 printer preset with no address U1 Control's printer address so OrcaSlicer's Print button works (save the presets to keep them). |
-| Show print setup before sending | `print_dialog` | on | on / off | After OrcaSlicer's Print, choose the toolheads and options in U1 Control's window. Off: OrcaSlicer's choice is sent as is, and a material mismatch or a busy U1 is still refused. A stored "never" reads as off. |
+| Show print setup before sending | `print_dialog` | on | on / off | Review toolheads and options for each newly sliced job. Turn off in Expert to skip the window. A material mismatch still blocks the print, and a busy U1 cannot start a second print. G-code with a print setup marker skips the window. A stored "never" reads as off. |
 | Top cover (purifier) mode | `purifier` | auto | auto / keep-warm / weak / strong / off | auto follows Snapmaker's softening-temperature rule. |
 | Wait for chamber temperature | `chamber_wait` | on | on / off | Adds WAIT_CHAMBER_TEMP after bed heat-up when missing. |
 | Whole-bed bed mesh | `whole_bed_mesh` | on | on / off | 11x11 mesh instead of adaptive (the U1 keeps one mesh). |
@@ -36,6 +36,7 @@ These settings are the same in Automagic and Expert mode.
 
 | Setting | Key | Default | Choices | What it does |
 |---|---|---|---|---|
+| Use another print setup plugin | `external_print_setup` | off | on / off | Under Printing, give the other plugin both **U1 print setup** and **Check U1 connection**. Save and restart all windows. This suspends automatic preset edits and U1 Control uploads. [Switch safely](features.md#troubleshooting-a-capability-collision). |
 | Language | `ui_language` | auto | auto or a language | The page language (Settings > General > Language & appearance). Auto follows OrcaSlicer. |
 | Theme | `ui_theme` | auto | auto / light / dark | The page colours. Auto follows OrcaSlicer. |
 | Clock | `ui_clock` | auto | auto / 24 / 12 | How times are shown. |
@@ -99,7 +100,9 @@ is offered too, first, under the printer name.
   requests, and another browser or web page is refused.
 - **Printer agent:** the print goes to the printer picked, with no message. A job OrcaSlicer's Multi-device tab
   sends to a given printer goes there, without the choice, and is booked under that printer's name. **Send**
-  (upload only) and the Device tab stay on OrcaSlicer's own printer.
+  (upload only) and the Device tab stay on OrcaSlicer's own printer. If the target changes between
+  OrcaSlicer's connection check and delivery, the plugin stops the job before uploading. Check the
+  selection and try again.
 - Each saved printer is its own Spoolman location, named after it (`<name> U1 T<n>`). Names are unique by that
   location: a second "Garage" is saved as "Garage 2", and the page says so (as it does for an address already in the
   list, which is not added again). A printer never shows, moves, clears or charges a spool
@@ -120,16 +123,20 @@ and nothing changes. It's under **Settings > Printing**.
 
 ## Snapmaker Cloud (experimental)
 
-Off by default. **Use Snapmaker Cloud** switches the U1 Control tab to your U1 through Snapmaker Cloud, so it also
-works away from your network.
+Keep OrcaSlicer open. You can leave Snapmaker Orca closed or uninstalled. Turn on **Use Snapmaker Cloud**
+(off by default) to reach your U1 outside your local network. Choose a printer after you sign in. If you upgrade
+from a version that saved the printer without an account, choose it again once. Switching accounts or regions
+requires a matching choice. Signing back in to the same account can reuse that choice.
 
 **Your Snapmaker account.** Sign in with your email and password, or ask for a code by email and enter it. Pick
 *China mainland* if your account is on Snapmaker's Chinese server. Then choose your U1 from the printers on the
 account. The tab shows and controls that U1: status, temperatures, toolheads, pause, resume, stop, the emergency
 stop, G-code, fans and lights, the Files tab's list, folders, renames and deletes, and printing a file on the U1.
-OrcaSlicer's Print and Send go to it as well: U1 Control points the printer preset at its print bridge, uploads the
-file to Snapmaker's file storage, and the U1 downloads it from there. The camera, the touchscreen view, file
-previews and file downloads need the U1's own web server, so they stay on your network.
+Use a user preset with the U1 Control print bridge for OrcaSlicer's Print and Send. With automatic setup on, the
+plugin can set up the bridge on an editable U1 preset. A preset still pointing at a LAN address cannot send a
+cloud print through the print setup. The bridge uploads the file to Snapmaker's storage and the U1 fetches it.
+If the server requests a multipart transfer, the plugin stops the upload. Use LAN for that file. The camera,
+touchscreen view, file previews and file downloads also require a LAN connection.
 
 - The password is sent to Snapmaker only as the one-way code Snapmaker's own sign-in uses, and never kept.
 - The sign-in (access and refresh tokens) is kept in `snapmaker_account.json` in U1 Control's data folder, in your
@@ -142,14 +149,16 @@ previews and file downloads need the U1's own web server, so they stay on your n
 
 The status chip says whether the U1 answers through the cloud, or what's missing.
 
-**Not signed in.** The tab falls back to the U1 selected in Snapmaker Orca's Device tab, read-only, while Snapmaker
-Orca is open and signed in on this computer: status, temperatures, progress, time left and toolheads. Every command
+**While signed out**, the tab directs you back to sign-in. It does not look for Snapmaker Orca unless you turn on
+**Allow read-only access through Snapmaker Orca**. This optional mode needs Snapmaker Orca open and signed in
+on this computer. It shows status, temperatures, progress, time left and toolheads for the U1 selected in
+Snapmaker Orca's Device tab. Every command
 is refused with "Not available through Snapmaker Orca's connection". U1 Control reads Snapmaker Orca's local helper
 on 127.0.0.1 (its lock file `snapmaker_control/data/snapmaker_control.lock`, `/api/health`, `/api/account`,
 `/api/cache/all`), as described by [Snapmaker Orca's open source](https://github.com/Snapmaker/OrcaSlicer)
 (AGPL-3.0). Snapmaker Orca's sign-in token is in that answer but is never kept or shown.
 
-There's no fallback to your LAN printer while Snapmaker Cloud is on; turn it off to use the printer on your network.
+To use your LAN printer, switch off Snapmaker Cloud. The tab never falls back to another printer automatically.
 
 ## Profile overrides
 

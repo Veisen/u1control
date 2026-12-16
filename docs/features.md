@@ -41,13 +41,14 @@ file leaves OrcaSlicer, the way Snapmaker Orca does.
   `pressure_advance_matrix` extra field (`{"0.4_standard": 0.032}`, the schema of SpoolLink's pressure advance,
   paxx12 Extended Firmware PR #649, and of multiACE).
 
-The window (**U1 Control — print setup**) opens before every print while **Show print setup before
+The window (**U1 Control — print setup**) opens for every newly sliced job while **Show print setup before
 sending** is on, which is the default. It shows the print and the printer, one card per filament with the head
 it prints from, a top view coloured by head, **Refresh**, **Auto mapping** and **Heads settings**, the print
 options, **Print preferences** and the top-cover fans. Each option appears only when the printer's command
-list (Moonraker `/printer/gcode/help`) has its command. While the U1 is busy the settings can't change and
-nothing is sent. With the setting off (Expert), the file goes out with the toolheads u1control matched, and a
-different material, an empty toolhead or a busy U1 is refused.
+list (Moonraker `/printer/gcode/help`) has its command. Turning off the window in Expert keeps the
+material and empty-toolhead checks. While the U1 is busy, **Send** through the print host can store a file
+for later without changing print options or starting a second print. When resending G-code that already
+carries the U1 print setup marker, U1 Control skips the window and can reapply the recorded options when idle.
 
 Print setup runs when OrcaSlicer sends the print through the U1's print host (**Print** or **Send**).
 It does not run for **Export G-code** or for **Print** on the U1 Control Files page (when the U1 still holds a toolhead
@@ -287,9 +288,11 @@ On every U1 slice u1control also fixes the G-code. Each fix can be turned off in
   file's picture, details and actions (**Print**, **Save**, **Rename**) beside it. Select several
   files (click, Ctrl or Cmd-click, Shift-click, or the checkboxes), then **Move to…** a folder or
   drag them onto a folder in the tree, or **Delete** them: one question, with the names. Create a
-  folder, and rename, move or delete the open one. Filter the list by name. Nothing is ever replaced:
-  a rename or move onto a name the folder already has is refused. The printer's camera folder is read
-  only: its files can be saved.
+  folder, and rename, move or delete the open one. Filter the list by name. U1 Control checks the active
+  job before each change to a print file or folder. During a print or pause, the file marked **In use**
+  and its parent folders cannot be renamed, moved or deleted. You can still download it and manage other
+  files. If the U1 cannot report the job, try again when its status is available. A rename or move onto
+  an existing name is refused. You can save files from the read-only camera folder.
   - **Time-lapses:** every video the U1 recorded, newest first, with its cover picture, the print's
     name, the date and the size. **Save** copies the video to `Downloads/u1control` on your computer;
     **Delete** asks first, then removes the video and its cover pictures from the printer. Both work
@@ -325,11 +328,48 @@ On every U1 slice u1control also fixes the G-code. Each fix can be turned off in
 
 ## Automagic and Expert
 
-<img src="../assets/diagrams/automagic-vs-expert.png" alt="Automagic does each step for you; Expert makes each step a setting">
+| Mode | What happens when you send a freshly sliced job |
+|---|---|
+| Automagic (default) | U1 Control matches the toolheads and opens print setup even when every material matches. |
+| Expert | Print setup opens by default. Turn off **Show print setup before sending** to skip it. |
 
-Automagic is the default: everything that can run by itself does, and the print pop-up only opens
-when a decision is needed. Expert turns each step into a setting. Your Expert choices are kept while
-Automagic is on. See [settings.md](settings.md) for every setting.
+U1 Control keeps your [Expert settings](settings.md) while Automagic is on.
+
+## Troubleshooting a capability collision
+
+OrcaSlicer registers plugins at startup. A collision for `U1 print setup` means that the name was
+already registered. Saved process presets refer to that exact name. Renaming the entry in a preset
+won't resolve a startup collision.
+
+1. Check **Plugins** and **U1 Control > Settings > About > Requirements** for a local wheel alongside
+   an Orca Cloud subscription, or a second download such as `u1control_any (1).whl`. Remove only a
+   confirmed extra copy in **Plugins**, restart OrcaSlicer and check the startup log.
+2. With one copy, disable the other slicing or sending plugin and restart. Confirm that the message
+   disappears. If the other plugin is Set & Send, follow the steps below before activating it again.
+3. If the collision persists, report the exact message, OrcaSlicer build, plugin versions, installation
+   sources and process entries in order. Remove user names, paths, printer addresses, serial numbers,
+   keys and tokens from log excerpts.
+
+### Using Set & Send with U1 Control
+
+[Set & Send](https://layerlab.store/pages/set-and-send) 1.0.12 registers both **U1 print setup**
+and **Check U1 connection**. One plugin must own both names. This explains the collision reported
+in [#266](https://github.com/bloodf/u1control/issues/266). The setting below is off by default.
+
+1. With Set & Send **disabled**, open the U1 Control tab. Under **Settings > Printing** turn on
+   **Use another print setup plugin** and save. The choice needs local settings storage.
+2. Quit all OrcaSlicer windows and reopen OrcaSlicer. Check that **Printing** shows external setup
+   as active. U1 Control leaves your saved presets untouched. It no longer adds the pipeline, changes
+   the printer address or handles uploads through its print bridge or printer agent.
+3. For Set & Send, use a U1 preset with a direct LAN connection and printer agents off. If your
+   preset points to the local U1 Control bridge, use a separate saved copy with the printer's own
+   address and credentials. Check **Process > Others > Slicing Pipeline Plugin** for a single
+   **U1 print setup** entry. Activate Set & Send and follow its setup instructions before sending.
+4. To go back, disable Set & Send first. Turn off **Use another print setup plugin**, save and
+   restart all windows. Check the destination printer and process preset before printing.
+
+You can still follow a print from the U1 Control tab. Sending a file for later stores it on the U1.
+U1 Control doesn't schedule a timed start with the computer off.
 
 ## Filament colours in the project
 

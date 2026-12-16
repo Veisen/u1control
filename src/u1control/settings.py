@@ -30,8 +30,8 @@ AUTOMATIONS = [
      "Adds it to the Slicing Pipeline Plugin setting of your U1 process preset, and gives a U1 printer preset with no "
      "address U1 Control's printer address so OrcaSlicer's Print button works (save the presets to keep them).", True, "bool"),
     ("print_dialog", "Show print setup before sending",
-     "After OrcaSlicer's Print, choose the toolheads and options in U1 Control's window. Off: OrcaSlicer's "
-     "choice is sent as is, and a material mismatch or a busy U1 is still refused.", True, "bool"),
+     "Review toolheads and options before sending. If you turn this off, a material mismatch or a busy U1 "
+     "still blocks a new print.", True, "bool"),
     ("purifier", "Top cover (purifier) mode", "auto follows Snapmaker's softening-temperature rule.", "auto", PURIFIER_CHOICES),
     ("chamber_wait", "Wait for chamber temperature", "Adds WAIT_CHAMBER_TEMP after bed heat-up when missing.", True, "bool"),
     ("whole_bed_mesh", "Whole-bed bed mesh", "11x11 mesh instead of adaptive (the U1 keeps one mesh).", True, "bool"),
@@ -57,6 +57,7 @@ EXTRA = {"spooler_hint_dismissed": False, "prefs": {}, "printed_before": False, 
          "spoolman_refresh_s": 30,
          "overrides_migrated": False,   # profile_overrides copied into matches.json once (filmatch); then read no more
          "show_preset_match": True,   # the toolhead cards show the preset each head gets (off: hidden, still used)
+         "external_print_setup": False,   # give another plugin both shared names on the next launch (#266)
          "show_tab_after_print": False,   # a print U1 Control started brings its tab forward (OrcaSlicer with show_page)
          "bridge_used": False,   # a printer preset was pointed at the print bridge: it runs from then on
          "multiace_preflight": False,   # opt-in return-only remote head preflight; never enabled by Automagic
@@ -66,8 +67,9 @@ EXTRA = {"spooler_hint_dismissed": False, "prefs": {}, "printed_before": False, 
          # Extended Firmware's spool ids copied to Spoolman locations: Settings > Connection & Spoolman, both modes;
          # a choice made in Expert before it left AUTOMATIONS is kept (U1-021)
          "spoolman_mirror_location": False,
-         "snapmaker_cloud": False,   # the tab shows the U1 through Snapmaker Cloud (cloudlink; signed out: snapcloud, read-only)
-         "cloud_printer": {},   # {"sn", "id", "name"} of the account's U1 the tab uses (clean_cloud_printer)
+         "snapmaker_cloud": False,  # direct account connection, independent of Snapmaker Orca
+         "snapmaker_gateway": False,  # explicit read-only fallback while signed out
+         "cloud_printer": {},   # {"sn", "id", "name", "owner"} of the account's U1 the tab uses (clean_cloud_printer)
          "cloud_links_moved": [],   # serials whose spools left the shared printer name for cloud_label once (only grows)
          "preset_hosts": {},   # printer preset name -> {"host", "api_key"}: the U1 it sent to before Snapmaker Cloud put it on the bridge
          "purifier_last": "",   # the top cover mode last picked with "Remember these options" ("" = none; "auto" stays auto)
@@ -305,13 +307,26 @@ def clean_preset_hosts(value):
 
 
 def clean_cloud_printer(value):
-    """{"sn", "id", "name"} (short strings, sn required) or {}; None when it can't be used."""
+    """A serial, id, name and optional account digest. Only bound choices can connect."""
     if value == {}:
         return {}
     if not isinstance(value, dict) or not isinstance(value.get("sn"), str) \
             or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value["sn"]):   # an MQTT topic part: no / + # or spaces
         return None
-    return {k: " ".join(value[k].split())[:64] if isinstance(value.get(k), str) else "" for k in ("sn", "id", "name")}
+    result = {k: " ".join(value[k].split())[:64] if isinstance(value.get(k), str) else "" for k in ("sn", "id", "name")}
+    if "owner" in value:   # old settings have no owner, never turn a broken one into an unbound selection
+        if not isinstance(value["owner"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["owner"]):
+            return None
+        result["owner"] = value["owner"]
+    return result
+
+
+def cloud_target(data):
+    """The connection accepted by this window. A display name change leaves the target alone."""
+    if data.get("snapmaker_cloud") is not True:
+        return None
+    pick = clean_cloud_printer(data.get("cloud_printer")) or {}
+    return tuple(pick.get(k) for k in ("sn", "id", "owner"))
 
 
 def automagic_values():
@@ -351,6 +366,7 @@ class Store:
         self._known = self.data is not None   # read once: an unreadable file later keeps what this one has
         if self.data is None:
             self.data = {}
+        self._window_cloud = cloud_target(self.data)
 
     def _read(self):
         """The stored settings; {} when there are none yet; None when they can't be used now (unreadable, or
@@ -372,6 +388,7 @@ class Store:
         else:
             error = "not a JSON object"
         if isinstance(data, dict):
+            self._bad = None
             return data
         if self.path and text is not None:   # copied by the next save: reading writes nothing (registration runs
             self._bad = text                 # before OrcaSlicer's permissions, and refuses any write)
@@ -448,6 +465,32 @@ class Store:
             self._save(text)
         self.data = data
 
+    def print_options(self, cfg):
+        """Recheck a pending preset edit against disk, preserving this window's accepted connection."""
+        if not self.path or (cfg.get("external_print_setup") is True and self.raw().get("external_print_setup") is not True):
+            return cfg   # a local request to stop edits takes effect even before it has been saved
+        saved = Store(self.path, log=self.log)
+        if not saved._known or saved._bad is not None:
+            return {**cfg, "auto_add_pipeline": False}   # do not authorize an edit from cache or backup
+        saved._window_cloud = cloud_target(cfg)
+        return saved.effective()
+
+    def cloud_selected(self, expected):
+        """Confirm the active target across windows. Never authorize a send from a cached or backup choice."""
+        if self.path:
+            try:
+                with open(self.path, encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                return False
+        else:
+            data = self.raw()
+        if not isinstance(data, dict) or data.get("snapmaker_cloud") is not True:
+            return False
+        target = cloud_target(data)
+        return bool(target and target[2] and target == self._window_cloud
+                    and target == tuple(expected.get(k) for k in ("sn", "id", "owner")))
+
     def effective(self):
         with self.lock:
             d = self.data
@@ -478,6 +521,10 @@ class Store:
             out["printers"] = clean_printers(out["printers"], log=self.log) or []
             out["ai_control"] = clean_ai_control(out["ai_control"]) or {}
             out["cloud_printer"] = clean_cloud_printer(out["cloud_printer"]) or {}
+            if cloud_target(d) != self._window_cloud:
+                # A background save merged a different connection from another window. Until the user
+                # chooses here, keep sends blocked, including the fallback to a preset's LAN address.
+                out.update(snapmaker_cloud=True, cloud_printer={}, snapmaker_gateway=False)
             out["cloud_links_moved"] = clean_moved(out["cloud_links_moved"]) or []
             out["preset_hosts"] = clean_preset_hosts(out["preset_hosts"]) or {}
             return {k: dict(v) if isinstance(v, dict) else v for k, v in out.items()}
@@ -486,13 +533,56 @@ class Store:
         with self.lock:
             return dict(self.data)
 
-    def update(self, changes):
-        """Validate and persist {key: value}; unknown or invalid keys are ignored. Returns effective()."""
+    @contextlib.contextmanager
+    def _write_lock(self):
         with self.lock, (locks.exclusive(self.path + ".lock") if self.path else contextlib.nullcontext(True)) as got:
             if not got:   # another window holds it (only a live, hung one can: the OS frees a dead one's lock)
                 self.log("u1control: settings not saved: %s could not be locked against other OrcaSlicer windows"
                          % self.path)
                 raise Busy(tr("Settings not saved: another OrcaSlicer window is saving them. Try again."))
+            yield
+
+    def matches_agent_route(self, device, route, *, original=None, on_main=None):
+        """A different window can change a route between connection and submission."""
+        if not self.path and self._load and threading.current_thread() is not threading.main_thread():
+            # Host configuration can follow the current preset. Read it on the UI thread, never
+            # while holding the settings lock. Without a dispatcher require an explicit URL.
+            return on_main is not None and on_main(lambda: self.matches_agent_route(device, route, original=original))
+        with self.lock:
+            data = self._read() if self.path or self._load else self.data
+            routes = data.get("agent_routes", {}) if data is not None and self._bad is None else None
+            return isinstance(routes, dict) and (routes[device] == route if device in routes else original not in routes)
+
+    def confirm_agent_route(self, device, route, *, explicit=False, original=None, plain=False):
+        """Compare under the settings lock. Only a complete address may replace an earlier proxy choice.
+
+        Both values are digests. Keep these private to the agent, out of effective settings and page edits.
+        A plain LAN connection needs no new entry. When replacing a proxy, keep its new port.
+        """
+        with self._write_lock():
+            data = self._read()
+            if data is None or self._bad is not None:
+                return False
+            routes = data.get("agent_routes", {})
+            if not isinstance(routes, dict):
+                return False
+            if device in routes:
+                if routes[device] == route:
+                    return True
+                if not explicit:
+                    return False
+            elif not explicit and original in routes:
+                return False
+            elif plain:
+                return True
+            elif len(routes) >= 256:   # never evict an existing choice to make room for an ambiguous one
+                return False
+            self._write({**data, "agent_routes": {**routes, device: route}})
+            return True
+
+    def update(self, changes):
+        """Validate and persist {key: value}; unknown or invalid keys are ignored. Returns effective()."""
+        with self._write_lock():
             # what another window saved meanwhile is kept (it can't save between this read and write: the lock);
             # a file that can't be used now keeps what this one has
             stored = self._read()
@@ -568,6 +658,9 @@ class Store:
                 if self.path:
                     self._keep_bad()   # the damaged file, before this save replaces it
                 self._write(data)
+            if changes and (type(changes.get("snapmaker_cloud")) is bool
+                            or ("cloud_printer" in changes and clean_cloud_printer(changes["cloud_printer"]) is not None)):
+                self._window_cloud = cloud_target(data)
             return self.effective()
 
 

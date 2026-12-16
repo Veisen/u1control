@@ -6,6 +6,7 @@ is read through P, the plugin module itself, so it behaves exactly as when it li
 import errno
 import json
 import os
+import re
 import threading
 
 from plugin_globals import current as P   # the plugin's globals: set by plugin.py right before it imports this
@@ -13,6 +14,8 @@ from plugin_globals import current as P   # the plugin's globals: set by plugin.
 
 def bridge_wanted(cfg):
     """Several saved U1s, or a preset already sent through the bridge (bridge_used): uploads must find it."""
+    if P.external_setup(cfg):
+        return False
     return len(cfg.get("printers") or []) >= 2 or bool(cfg.get("bridge_used")) or P.cloud_chosen(cfg)
 
 
@@ -68,7 +71,9 @@ def direct_address(host, key, preset_name=None):
 
 
 def cloud_route(cloud):
-    return P.CLOUD_ROUTE + cloud.link.sn
+    """Only route_id is written to the file. A new sign-in, even to the same U1, needs a fresh setup."""
+    link = cloud.link
+    return P.CLOUD_ROUTE + json.dumps([link.sn, cloud.device_id, P._cloud_owner(link.identity), link.since])
 
 
 def _cloud_stored(cloud, name, uploaded):
@@ -106,6 +111,51 @@ def _recheck_after_upload(client, before, name, label):
     return after
 
 
+PA_LINE_CHUNK = 64 * 1024   # the most of one line the PA scan holds: a longer line is skipped, never loaded whole
+
+
+def _stored_pa_heads(path, gone):
+    """The heads (0-based) whose PA gcode.stored_pressure_advance put into this file: its lines right after the first
+    PRINT_START, with the plugin's own comment. Read as a stream, up to the end of that block (or the file's: without
+    a PRINT_START there is none); UploadCancelled the moment gone() says OrcaSlicer cancelled, never an empty set."""
+    heads = {name: t for t, name in enumerate(P.u1.EXTRUDERS)}
+    line_re = re.compile(r"SET_PRESSURE_ADVANCE EXTRUDER=(\w+) ADVANCE=-?\d+\.\d{4}  "
+                         + re.escape(P.gcode.MARK) + " spool pressure advance")
+    found, started, mid = set(), False, False
+    with open(path, "rb") as f:
+        for n, raw in enumerate(iter(lambda: f.readline(PA_LINE_CHUNK), b"")):
+            if n % 512 == 0 and gone():
+                raise P.UploadCancelled()
+            whole, mid = not mid, not raw.endswith(b"\n")   # `raw` is the start of a line, a long line's rest if not whole
+            text = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if not started:
+                started = whole and bool(P.gcode.PRINT_START_RE.match(text))
+                continue
+            m = line_re.fullmatch(text) if whole and not mid else None
+            if not m or m.group(1) not in heads:
+                break
+            found.add(heads[m.group(1)])
+    return found
+
+
+def _stale_pa_head(path, before, after, gone):
+    """The first head (0-based) whose nozzle type differs between the two reads of one send (`before` the upload,
+    `after` it) and that has a PA line of the print setup in the file: that PA was picked for the other type's key.
+    The file is read only then. None: nothing differs or applies; multiACE (the file stays as sliced) never refuses.
+    A cancel seen at any point, the end of the read included, raises UploadCancelled before any answer: it is never
+    "no PA found", and it comes before the nozzle message."""
+    moved = [t for t in range(P.u1.TOOLHEADS)
+             if P.agent.nozzle_kind(before["heads"][t]) != P.agent.nozzle_kind(after["heads"][t])]
+    if not moved or P.u1.multiace(before) or P.u1.multiace(after):
+        return None
+    if gone():
+        raise P.UploadCancelled()
+    stored = _stored_pa_heads(path, gone)
+    if gone():
+        raise P.UploadCancelled()
+    return next((t for t in moved if t in stored), None)
+
+
 def _route_hosts(cfg):
     """Every address a route line's id may name (bridge.resolve_route): Settings > Printer address, the saved U1s,
     the U1s printer presets sent to before the bridge, and the Snapmaker Cloud U1s (CLOUD_ROUTE + serial)."""
@@ -115,21 +165,74 @@ def _route_hosts(cfg):
             + [P.CLOUD_ROUTE + s for s in ([sn] if sn else []) + list(cfg.get("cloud_links_moved") or [])])
 
 
+def _lan_upload_advice(step, status, uploaded, name):
+    """Describe this attempt only. A timeout (including HTTP 408) or gateway error doesn't rule out acceptance."""
+    if step == "query":
+        return P.tr("The file was not sent.")
+    refused = status is not None and 400 <= status < 500 and status != 408
+    if step == "upload":
+        if refused:
+            return P.tr("The upload was refused. No print start was requested.")
+        return P.moonraker.unconfirmed_upload_advice()
+
+    confirmed = P.moonraker.upload_matches(uploaded, name)
+    delivery = P.tr("The U1 confirmed receipt of the file.") if confirmed else P.tr("File delivery was not confirmed.")
+    if refused:
+        return P.tr("%s The start request was refused. Check this U1's status.") % delivery
+    return P.tr("%s The print start was not confirmed. Printing may already be in progress. "
+                "Check this U1's status. If in doubt, do not repeat the request.") % delivery
+
+
+def _lan_upload_detail(picked, client, key, error):
+    """Use this attempt's saved name. A printer can echo a URL or a key in its HTTP error message."""
+    def clean(text):
+        text = " ".join("…" if "://" in word or word.startswith("//") else word for word in text.split())
+        for value in (key, picked["api_key"], getattr(client, "api_key", ""), picked.get("id")):
+            if isinstance(value, str) and value:
+                text = text.replace(value, "…")
+        return text
+
+    label = picked["name"]
+    if not label or P.settings.same_printer(label, picked["host"]) or clean(label) != label:
+        label = P.tr("U1 chosen for this upload")
+    detail = clean(str(error))
+    if error.status is not None and "HTTP %d" % error.status not in detail:
+        detail = "HTTP %d — %s" % (error.status, detail)
+    return label, detail
+
+
+ZIP_SIGNATURES = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")   # a ZIP's first bytes: local entry, empty, split/spanned
+
+
+def _is_zip(path):
+    """The upload's own first bytes, whatever its name or plate: OrcaSlicer's 3MF export (Orca's "Use 3MF instead of
+    G-code") is a ZIP. The bridge sends one plain G-code, so it never reads, extracts or picks a plate from it."""
+    with open(path, "rb") as f:
+        return f.read(4) in ZIP_SIGNATURES
+
+
 def _bridge_upload(path, filename, plate_index, start, cancelled=None):
     """The bridge's thread: OrcaSlicer's upload to the U1 the print setup picked (bridge.route_line), else the default."""
     cfg = P.get_store(None).effective()
+    if P.external_setup(cfg):
+        raise P.bridge.Refused(409, P.tr(P.EXTERNAL_SETUP))
+    if _is_zip(path):   # before any route, destination or client: nothing is chosen or contacted
+        raise P.bridge.Refused(415, P.tr("The U1 print bridge needs plain G-code. Turn off “Use 3MF instead of G-code” "
+                                         "in the printer preset and send again."))
     key = P.bridge_key()
-    routed = P.bridge.resolve_route(P.bridge.routed_host(path, key), key, P._route_hosts(cfg))
-    set_up = bool(routed)   # through U1 Control's print setup (its route line)
-    routed_sn = routed[len(P.CLOUD_ROUTE):] if routed.startswith(P.CLOUD_ROUTE) else ""
-    if routed_sn:   # set up for the account's U1: only that one takes it (another choice since: send again)
-        routed = ""
-        if routed_sn != ((cfg.get("cloud_printer") or {}).get("sn") if P.cloud_chosen(cfg) else None):
+    route = P.bridge.routed_host(path, key)
+    set_up = bool(route)
+    if route.startswith(P.CLOUD_ROUTE):
+        cloud = P.cloud_client(cfg) if P.cloud_chosen(cfg) else None
+        target = P.cloud_route(cloud) if cloud is not None else ""
+        if not target or P.bridge.resolve_route(route, key, [target]) != target:
             raise P.bridge.Refused(409, P.tr(P.CLOUD_MOVED))
-    # Snapmaker Cloud on with the account's U1 chosen: Print and Send go there, unless the print setup named a U1
-    cloud = P.cloud_client(cfg) if not routed else None
-    if cloud is None and P.cloud_chosen(cfg) and not routed:
-        raise P.bridge.Refused(409, P.tr(P.snapid.SIGNED_OUT))
+        routed = ""
+    else:
+        routed = P.bridge.resolve_route(route, key, P._route_hosts(cfg))
+        cloud = P.cloud_client(cfg) if not routed else None
+    if cloud is None and cfg.get("snapmaker_cloud") and not routed:
+        raise P.bridge.Refused(409, P.cloud_setup_reason())
     picked = {"name": cloud.hostname, "host": P.snapcloud.HOST, "api_key": ""} if cloud is not None \
         else P.bridge_default(cfg, routed)
     if picked is None:
@@ -138,6 +241,7 @@ def _bridge_upload(path, filename, plate_index, start, cancelled=None):
     name = P.agent.upload_name(filename, path)
     label = picked["name"] or client.address
     preparing = False
+    step, uploaded = "query", None
     try:
         try:
             view = P.u1.summarize(client.query(P.u1.STATUS_OBJECTS))
@@ -202,6 +306,7 @@ def _bridge_upload(path, filename, plate_index, start, cancelled=None):
             finally:
                 P.agent._remove(tmp)
         hung_up = getattr(cancelled, "hung_up", cancelled)   # no 240 s clock here: only OrcaSlicer's cancel
+        step = "upload"
         uploaded = client.upload(path, name, cancelled=hung_up, timeout=P.UPLOAD_TIMEOUT)   # while printing too: Send now, print later
         if cloud is not None:
             P._cloud_stored(cloud, name, uploaded)
@@ -213,10 +318,15 @@ def _bridge_upload(path, filename, plate_index, start, cancelled=None):
             P.log("print bridge: %s stored on %s, not started: print setup sent no toolhead map" % (name, client.address))
             raise P.bridge.Refused(409, P.tr(P.SETUP_SKIPPED) % label)
         if start:   # the upload can take minutes: the U1 now, not as it was before it
-            view = P._recheck_after_upload(client, view, name, label)
+            after = P._recheck_after_upload(client, view, name, label)
+            t = _stale_pa_head(path, view, after, gone)
+            if t is not None:   # the file went up with the PA of the other nozzle type
+                raise P.bridge.Refused(409, P.tr(P.agent.HEAD_CHANGED) % (t + 1, P.agent.nozzle_change(view["heads"][t], after["heads"][t])))
+            view = after
         if start and gone():
             raise P.UploadCancelled()
         if start:
+            step = "start"
             client.print_start(name)
             P.show_tab_after_print()
     except PermissionError as e:   # OrcaSlicer's network permission (the cloud's file storage) is still being asked
@@ -229,12 +339,18 @@ def _bridge_upload(path, filename, plate_index, start, cancelled=None):
             raise P.bridge.Refused(409, P.tr(P.multiace_preflight.FAILED) % P.tr(P.multiace_preflight.BRIDGE_TIMEOUT)) from None
         raise
     except P.PrinterError as e:
+        if isinstance(e, P.moonraker.UploadUnconfirmed):
+            label, detail = _lan_upload_detail(picked, client, key, e)
+            raise P.bridge.Refused(502, "%s — %s" % (label, detail)) from None
         if preparing:
             raise P.bridge.Refused(409, str(e)) from None
-        P.log("print bridge: %s did not take %s: %s" % (client.address, name, e))
         if cloud is not None:   # Snapmaker Cloud says what went wrong (signed out, the broker, the U1 offline)
+            P.log("print bridge: %s did not take %s: %s" % (client.address, name, e))
             raise P.bridge.Refused(502, str(e)) from None
-        raise P.bridge.Refused(502, P.tr("%s did not answer; check that it is on, then send again") % label) from None
+        label, detail = _lan_upload_detail(picked, client, key, e)
+        P.log("print bridge: %s on %s: %s" % (step, label, detail))
+        advice = _lan_upload_advice(step, e.status, uploaded, name)
+        raise P.bridge.Refused(502, "%s — %s\n%s" % (label, advice, detail)) from None
     finally:
         if cloud is not None:   # the file storage and broker hosts: asked for at the next load
             try:
@@ -317,6 +433,8 @@ def stop_bridge():
 def pipeline_state():
     """{"preset", "on"}: whether the selected U1 process preset runs "U1 print setup" (the toolhead choice);
     None when no U1 printer preset is selected or OrcaSlicer can't tell."""
+    if P._external_setup:
+        return None
     return P.ui_read("pipeline", P._pipeline_state, lambda: None)
 
 
@@ -368,17 +486,44 @@ class U1PrintSetup(P.orca.slicing.SlicingPipelineCapabilityBase):
         started = P.time.monotonic()
         sending = P.clean(ctx.host) not in ("", "File")
         preset_host = host = P.clean(ctx.config_value("print_host")) if sending else ""
-        preset_key = key = P.clean(ctx.config_value("printhost_apikey")) if host else ""
+        key = P.clean(ctx.config_value("printhost_apikey")) if host else ""
+        path = getattr(ctx, "gcode_path", None)
+        u1_print = None
+        if path:   # an incomplete context must still reach the upload guards below
+            lines, newline = P.gcode.read(path)
+            cfg = P.gcode.settings(lines)
+            u1_print = P.gcode.is_u1(cfg)
         store = self._settings()
         options = store.effective()
-        bridged = P.on_bridge(preset_host)   # OrcaSlicer uploads to U1 Control, which sends to the U1 picked here
+        bridged = sending and P.on_bridge(preset_host)
+        external = sending and P.external_setup(options)
+        if u1_print is False and not bridged:
+            # Success lets OrcaSlicer upload. Never skip a U1 destination, or bypass an upload guard
+            # on the strength of missing model information alone.
+            fields = ("printer_model", "printer_settings_id", "inherits")
+            model = P.clean(cfg.get("printer_model")).strip()
+            guarded = external or options.get("snapmaker_cloud")
+            if not sending or (
+                P.settings.valid_address(host) and P.host_of(P.permission_origin(host)) not in ("", P.snapcloud.HOST)
+                and (model or (not guarded and any(line.strip() for line in lines)))
+                and not any(P.is_u1_name(cfg.get(k), ctx.config_value(k)) for k in fields)
+                and not P.agent.setup_done(lines)
+                and not any(P.settings.same_printer(host, addr) for addr in P._route_hosts(options))
+                and P.clean(ctx.config_value("print_host")) == preset_host
+            ):
+                return P.tr("not a Snapmaker U1 print; skipped")
+        if external:
+            raise P.PrinterError(P.tr(P.EXTERNAL_SETUP))
+        cloud = P.cloud_client(options) if sending and P.cloud_chosen(options) else None
+        if sending and options.get("snapmaker_cloud") and cloud is None:
+            raise P.PrinterError(P.cloud_setup_reason())
+        if cloud is not None and not bridged:   # the host would upload to the preset's LAN printer
+            raise P.PrinterError(P.tr(P.snapcloud.CLOUD_BRIDGE))
         problem = P.bridge_problem() if bridged else ""
         if problem:   # stop before OrcaSlicer's upload fails with "Connection refused" on port 8766
             raise P.PrinterError(problem)
-        # Snapmaker Cloud with the account's U1 chosen: the bridge sends it there (_bridge_upload), so it is set up here
-        cloud = P.cloud_client(options) if bridged and sending and P.cloud_chosen(options) else None
-        if bridged and sending and P.cloud_chosen(options) and cloud is None:
-            raise P.PrinterError(P.tr(P.snapid.SIGNED_OUT))
+        if not path:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
         if cloud is not None:
             host, key = P.snapcloud.HOST, ""
         elif bridged:
@@ -389,11 +534,8 @@ class U1PrintSetup(P.orca.slicing.SlicingPipelineCapabilityBase):
         if printers:
             host, key = printers[index]["host"], printers[index]["api_key"]
         client = cloud or (P.Moonraker(host, key, timeout=5) if host else None)
-        asking = P.Later(lambda: client.query(P.u1.STATUS_OBJECTS)) if client else None   # while the G-code is read
-        lines, newline = P.gcode.read(ctx.gcode_path)
-        cfg = P.gcode.settings(lines)
-        if not P.gcode.is_u1(cfg):
-            return P.tr("not a Snapmaker U1 print; skipped")
+        if not u1_print:
+            raise P.PrinterError(P.tr("this G-code was not sliced for a Snapmaker U1"))
         if not sending:
             lines, mode = P.gcode.process(lines, cfg, options, version=P.VERSION)
             P.gcode.write(ctx.gcode_path, lines, newline)
@@ -401,7 +543,7 @@ class U1PrintSetup(P.orca.slicing.SlicingPipelineCapabilityBase):
 
         if not host:
             raise P.PrinterError(P.tr("no U1 address set: click the Wi-Fi icon next to the printer and enter its IP"))
-        status = asking.result()
+        status = P.Later(lambda: client.query(P.u1.STATUS_OBJECTS)).result()
         view = P.u1.summarize(status)
         P.log("print setup: G-code read and U1 status in %.2f s" % (P.time.monotonic() - started))
         # A busy U1 is no refusal: Send stores the file for later (Moonraker takes uploads while printing, and the U1
@@ -467,7 +609,7 @@ class U1PrintSetup(P.orca.slicing.SlicingPipelineCapabilityBase):
         if not ace:
             lines, mode = P.gcode.process(lines, cfg, {**options, **P.cover_fans(prefs), "purifier": purifier}, mapping,
                                         heads, P.VERSION)
-            lines = P.gcode.stored_pressure_advance(lines, (choice or {}).get("pa"))
+            lines = P.gcode.stored_pressure_advance(lines, (choice or {}).get("pa"), mapping, cfg)
         now = P._still_valid(ctx, preset_host, client, heads, mapping)   # after the G-code work: right before the send
         busy = P.u1.machine_busy(now)
         elsewhere = not bridged and not P.settings.same_printer(host, preset_host)
@@ -478,6 +620,9 @@ class U1PrintSetup(P.orca.slicing.SlicingPipelineCapabilityBase):
             P.agent.refuse_running_name(now, filename)
         except P.agent.JobError as e:
             raise P.PrinterError(str(e)) from None
+        t = P.agent.pa_nozzle_changed(heads, now["heads"], choice, mapping, P.agent.has_print_start(lines), ace)
+        if t is not None:   # the stored PA was picked for the nozzle type this head had: before the script and the write
+            raise P.PrinterError(P.tr(P.CHANGED_HEAD) % (t + 1, P.agent.nozzle_change(heads[t], now["heads"][t])))
         script = "" if busy else P.u1.preprint_script(mapping, prefs, commands)   # never into a running print
         if script:
             P.run_off_thread(lambda: client.gcode(script))
@@ -604,6 +749,12 @@ def printer_commands(client, pending=None):
         return frozenset()
 
 
+class _SetupPA(dict):
+    """setup_pa's result: a plain {head: PA} to everything that reads it; .diameters = the nozzle diameters (mm per head)
+    of the one configfile read it came from, which is what the exact PA key of each head is made of."""
+    diameters = None
+
+
 def setup_pa(heads, spools, client):
     """{head: PA} stored on the bound spools for the nozzles the heads have; the printer's nozzle diameters are read
     only when a bound spool has stored values. {} when none or unreadable."""
@@ -615,7 +766,27 @@ def setup_pa(heads, spools, client):
     except Exception as e:
         P.log("nozzle diameters not read (%s); stored pressure advance not offered" % e)
         return {}
-    return P.u1.stored_pa(heads, diameters, spools)
+    out = _SetupPA(P.u1.stored_pa(heads, diameters, spools))
+    out.diameters = diameters
+    return out
+
+
+def _pa_seen(spools):
+    """The spools' pressure advance matrices as one read of them saw them, as copies: a later change of the tab's
+    cache can't reach what setup_pa is computed from (the matrix is a mutable dict)."""
+    return {str(h): {"pa": dict(sp["pa"])} for h, sp in (spools or {}).items() if isinstance(sp, dict) and isinstance(sp.get("pa"), dict)}
+
+
+def _pa_still(pa, diameters, heads, spools):
+    """The entries of pa that u1.stored_pa would still offer now: the same head, the same diameter (the one setup_pa
+    read, so the exact matrix key "<diameter>_<nozzle type>" and no other entry counts) and the same value on the spool
+    the tab holds for it (spools: setup_spools, no network; heads: the toolheads last read). Only ever removes: a value
+    that was dropped is not offered again and a new spool's value is not applied under an earlier tick. diameters None:
+    a caller that gave none (the entries are taken as given)."""
+    if diameters is None:
+        return dict(pa or {})
+    now = P.u1.stored_pa(heads, diameters, spools)
+    return {t: v for t, v in (pa or {}).items() if t in now and now[t] == v}
 
 
 def setup_job(lines, cfg, name, client, top_view=True):
@@ -670,7 +841,8 @@ def open_setup(store, options, view, host, client, lines, cfg, filaments, mappin
     asking = None if known is not None else P.Later(client.gcode_commands)
     spools = P.setup_spools(host)
     multiace = P.u1.multiace(view)
-    pa_later = None if multiace else P.Later(lambda: P.setup_pa(view["heads"], spools, client))
+    seen = _pa_seen(spools)   # the matrices this read gives setup_pa, as they are now
+    pa_later = None if multiace else P.Later(lambda: P.setup_pa(view["heads"], seen, client))
     top = P.Later(lambda: P.preview.top_view(lines), name="u1control-preview")
     job = P.setup_job(lines, cfg, name, client, top_view=False)
     commands = known if known is not None else P.printer_commands(client, asking)
@@ -691,12 +863,14 @@ def open_setup(store, options, view, host, client, lines, cfg, filaments, mappin
         cmds = P.printer_commands(picked_client) if cmds is None else cmds
         ace = P.u1.multiace(picked_view)
         own = {**P.U1PrintSetup._offered_prefs(options, picked_view["options"]), **{k: v for k, v in prefs.items() if k in basic}}
+        pa = {} if ace else P.setup_pa(picked_view["heads"], _pa_seen(P.setup_spools(picked_host)), picked_client)
         return {"commands": cmds, "multiace": ace, "ace_mode": (picked_view.get("ace") or {}).get("mode"), "prefs": {**own, **P.u1.offered_extras(saved, picked_view, cmds)},
-                "pa": {} if ace else P.setup_pa(picked_view["heads"], P.setup_spools(picked_host), picked_client)}
+                "pa": dict(pa), "pa_basis": getattr(pa, "diameters", None)}
     extras["reread"] = reread
     if pa_later is not None:
         try:
-            extras["pa"] = pa_later.result(timeout=15)
+            pa = pa_later.result(timeout=15)
+            extras["pa"], extras["pa_basis"] = dict(pa), getattr(pa, "diameters", None)
         except Exception as e:
             P.log("stored pressure advance not offered (%s)" % e)
             extras["pa"] = {}
@@ -832,7 +1006,8 @@ def ask_setup(job, cancelled, filaments, heads, mapping, prefs, purifier, client
     shown_on = [cur["i"]]   # the printer each of them came from
     # Per printer: its command list, multiACE mode, offered options and stored PA; a picked one's are read with its heads.
     first = data["printer_index"]
-    info = {first: {"commands": extras.get("commands"), "multiace": data["multiace"], "ace_mode": extras.get("ace_mode"), "prefs": prefs, "pa": extras.get("pa") or {}}}
+    info = {first: {"commands": extras.get("commands"), "multiace": data["multiace"], "ace_mode": extras.get("ace_mode"), "prefs": prefs, "pa": extras.get("pa") or {},
+                  "pa_basis": extras.get("pa_basis")}}
 
     def refresher():   # one long-lived thread; refresh requests that arrive while it is busy coalesce
         while not stop.is_set():
@@ -853,15 +1028,17 @@ def ask_setup(job, cancelled, filaments, heads, mapping, prefs, purifier, client
                     continue
                 fresh, own = view["heads"], info[asked["i"]]
                 own.update(multiace=P.u1.multiace(view), ace_mode=(view.get("ace") or {}).get("mode"))
+                spools_now = P.setup_spools(asked["host"])   # the cards and the stored PA come from this one read of the tab
+                own["pa"] = _pa_still(own["pa"], own.get("pa_basis"), fresh, spools_now)   # only what still holds
                 shown.append(fresh)
                 shown_on.append(asked["i"])
-                window_box[0].post({"printer": asked["i"], "heads": fresh, "busy": P.u1.machine_busy(view), "doing": P.doing(view), "spools": P.setup_spools(asked["host"]),
+                window_box[0].post({"printer": asked["i"], "heads": fresh, "busy": P.u1.machine_busy(view), "doing": P.doing(view), "spools": spools_now,
                                     "tags": P.rfid_flags(view),
                                     "ace_advice": P.u1.ace_setup_advice(filaments, view.get("ace")),
                                     "map": {str(k): v for k, v in P.u1.auto_map(filaments, fresh).items()},
                                     "multiace": own["multiace"],   # switched on or off on the U1 meanwhile too
-                                    **({"prefs": own["prefs"],
-                                        "pa": {str(t): v for t, v in own["pa"].items()}} if printers else {})})
+                                    "pa": {str(t): v for t, v in own["pa"].items()},   # always: a missing key leaves the page's old list
+                                    **({"prefs": own["prefs"]} if printers else {})})
             except Exception as e:
                 P.log("refresh failed: %s" % e)
                 if printers:   # a picked printer that doesn't answer: the window says so, Send stays off
@@ -951,6 +1128,8 @@ def ask_setup(job, cancelled, filaments, heads, mapping, prefs, purifier, client
     if printers:   # where to send: the printer picked last
         answer["printer"] = {**printers[cur["i"]], "client": cur["client"]}
     use_pa = reply.get("stored_pa") is True
+    # once more against the tab's cache now (no network): the spools may have changed since the last refresh
+    own["pa"] = _pa_still(own["pa"], own.get("pa_basis"), shown[-1], P.setup_spools(cur["host"]))
     stored = {int(t): v for t, v in own["pa"].items()} if use_pa else {}
     return {**answer, "stored_pa": use_pa, "pa": {t: stored[t] for t in set(answer["map"].values()) if t in stored},
             "multiace": own["multiace"], "ace_mode": own.get("ace_mode"), **({"commands": own["commands"]} if moved else {})}

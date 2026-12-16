@@ -24,6 +24,7 @@ import urllib.parse
 
 import locks
 import mqtt
+import snapcloud
 import snapid
 from i18n import tr
 from moonraker import PrinterError, UploadCancelled, ask_host_wide
@@ -179,11 +180,10 @@ class Link:
     (a fresh one too) is an AccountProblem: reported, never retried by this session. Only one OrcaSlicer window holds
     the account's broker session (the broker drops a session when another logs in with the same client id)."""
 
-    def __init__(self, account, sn, folder, client_factory=mqtt.Client):
+    def __init__(self, account, sn, folder, client_factory=mqtt.Client, *, identity=None, selected=None):
         self.account, self.sn, self.folder = account, sn, folder
-        self.email = account.email   # the account this session is for: another sign-in gets a new Link
-        self.region = account.region   # and its region: a sign-in to the other region's broker gets a new Link too
-        self.since = getattr(account, "since", None)   # and the sign-in itself: one made after a sign-out we missed
+        self.region, self.email, self.since = identity or account.identity
+        self._selected = selected
         self.session = next(_sessions)   # this Link's number: a new one after a close gives the target a new key
         _sweep(folder)
         self._factory = client_factory
@@ -200,11 +200,21 @@ class Link:
         self._certs_refused = 0   # certificates refused in a row
         self._account_problem = ""
         self._topics, self._request_topic = _topic_map({}, sn)   # the broker login's own map once it is read (_login)
+        self.transfer = threading.Lock()   # pull notices and cancellation are shared by this printer
         self._pull_news = None   # the U1's last fetch outcome (smcloud:file_pull_progress), until taken
         self._heard_at = None   # _clock() of the last message from the U1
         self.seen_at = None     # its wall time, for the page ("last seen")
         self._offline = False
         self._probed_at = None
+
+    @property
+    def identity(self):
+        return self.region, self.email, self.since
+
+    @property
+    def target_key(self):
+        """Bind a tab selection to exactly this printer and sign-in."""
+        return "%s@%s#%d" % (self.sn, self.email, self.session)
 
     @property
     def connected(self):
@@ -257,13 +267,15 @@ class Link:
         """A closed session, or one whose account signed out (a refused refresh, another window) or is someone else's
         now, never reaches the broker: such a session is closed for good (its socket, thread and certificate), so a
         sign-in again makes a new one (configure)."""
-        if not self._closed and not _same_account(self):
-            threading.Thread(target=self.close, name="u1control-cloud-close", daemon=True).start()   # may hold _lock
+        identity = self.account.identity
+        moved = identity == self.identity and self._selected is not None and not self._selected()
+        if not self._closed and (identity != self.identity or moved):
             self._closed = True
+            threading.Thread(target=self.close, name="u1control-cloud-close", daemon=True).start()   # may hold _lock
         if self._closed:
-            account = self.account   # closed here or by configure: the same user signed in again is no sign-out
-            if account.signed_in and account.email == self.email and account.region == self.region \
-                    and getattr(account, "since", None) != self.since:   # a new session follows (configure)
+            if moved:
+                raise snapcloud.OtherU1(tr(snapcloud.OTHER_U1))
+            if identity and identity[:2] == self.identity[:2] and identity != self.identity:
                 raise CloudOffline(tr(NO_BROKER) % tr("signed in again"))
             raise snapid.SignedOut(tr(snapid.SIGNED_OUT))
 
@@ -322,7 +334,8 @@ class Link:
 
     def _login(self):
         """A new broker session with every printer topic subscribed (again, after a drop)."""
-        cert = self._cert or self.account.mqtt_cert()
+        cert = self._cert or self.account.mqtt_cert(session=self.identity)
+        self._check_account()
         context = self._context(cert)   # a certificate ssl can't load is never kept: a new one next time
         self._cert = cert
         self._topics, self._request_topic = _topic_map(cert, self.sn)
@@ -331,10 +344,13 @@ class Link:
         client = self._factory(cert["endpoint"], cert["port"], cert["client_id"], ssl_context=context,
                                keepalive=60, timeout=10, on_message=self._on_message,
                                on_close=lambda reason: self._on_close(client))
+        self._check_account()
         client.connect()
         try:
+            self._check_account()
             for topic in self._topics:   # QoS 0, as u1-moonraker's default_qos
                 client.subscribe(topic)
+            self._check_account()
         except BaseException:
             client.close()
             raise
@@ -440,6 +456,7 @@ class Link:
             self._pending[rid] = waiter
         sent = _clock()
         try:
+            self._check_account()   # even an established link may have waited for another login
             client.publish(self._request_topic, json.dumps({"jsonrpc": "2.0", "method": method,
                                                              "params": params or {}, "id": rid}))
             if not waiter[0].wait(timeout) and waiter[1] is None:
@@ -476,7 +493,7 @@ class Cloud:
     def __init__(self, link, device_id="", name=""):
         self.link, self.device_id, self.name = link, device_id, name
         self.hostname = name or link.sn
-        self._fetched = {}   # our file name -> the name the U1 saved it under (the upload URL's last part)
+        self._fetched = {}   # requested or returned path -> saved name, file identity and job cancellation check
 
     def ws_call(self, method, params=None, timeout=None):
         return self.link.call(method, params, timeout or RPC_TIMEOUT)
@@ -506,7 +523,14 @@ class Cloud:
         return self.ws_call("printer.gcode.script", {"script": script}, timeout)
 
     def print_start(self, filename):
-        return self.ws_call("printer.print.start", {"filename": self._fetched.get(filename, filename)})
+        if filename in self._fetched:
+            filename, facts, cancelled = self._fetched[filename]
+            current = self._file_facts(filename)
+            if cancelled and cancelled():
+                raise UploadCancelled()
+            if current != facts:
+                raise PrinterError(tr("The file changed or is unavailable. Refresh Files and select it again."))
+        return self.ws_call("printer.print.start", {"filename": filename})
 
     def pause(self):
         return self.ws_call("printer.print.pause")
@@ -549,8 +573,19 @@ class Cloud:
     def upload(self, local_path, name, progress=None, cancelled=None, timeout=None):
         """Through the account's cloud storage: the file goes up, then the U1 fetches it into gcodes (as Snapmaker's
         own cloud print does, server.files.pull). Returns once the U1 has it, shaped as Moonraker's upload answer."""
+        if not self.link.transfer.acquire(blocking=False):
+            raise PrinterError(tr("Another file transfer is in progress. Wait for it to finish and try again."))
+        try:
+            return self._upload(local_path, name, progress, cancelled, timeout)
+        finally:
+            self.link.transfer.release()
+
+    def _upload(self, local_path, name, progress, cancelled, timeout):
         size = os.path.getsize(local_path)
-        url = self.link.account.upload(self.device_id, local_path, name, cancelled, progress)
+        self.link._check_account()
+        url = self.link.account.upload(self.device_id, local_path, name, cancelled, progress,
+                                       session=self.link.identity, check=self.link._check_account)
+        self.link._check_account()
         if cancelled and cancelled():   # never ask the U1 to fetch a file OrcaSlicer no longer sends
             raise UploadCancelled()
         if progress:
@@ -560,6 +595,8 @@ class Cloud:
             saved = name   # never a path from the storage address
         kind = "3mf" if name.lower().endswith(".3mf") else "gcode"
         before = self._file_facts(saved)   # a file of that name already there (sent before) is not this fetch's
+        if cancelled and cancelled():
+            raise UploadCancelled()
         self.link.take_pull_news()   # an earlier fetch's outcome is not this one's
         answer = self.ws_call("server.files.pull", {"url": url, "type": kind, "auto_start": False, "size": size})
         if isinstance(answer, dict) and answer.get("state") not in (None, "success"):
@@ -572,9 +609,13 @@ class Cloud:
             # wrote nothing for PULL_IDLE_GRACE has given up. Its failure notice ends the wait at once, in its words.
             news = self.link.take_pull_news()
             if news is not None and news.get("path") in (None, saved, stored):
-                if news.get("state") == "ready":
+                if news.get("state") != "ready":
+                    raise PrinterError(tr(PULL_FAILED) % _plain(news.get("message") or news.get("state")))
+                if news.get("path") == saved:   # anonymous notices need evidence of a new file below
+                    facts = self._file_facts(saved)
+                    if facts is None or facts[0] != size:
+                        raise PrinterError(tr(PULL_FAILED) % tr(PULL_STOPPED))
                     break
-                raise PrinterError(tr(PULL_FAILED) % _plain(news.get("message") or news.get("state")))
             status = self.ws_call("server.files.get_status") or {}
             state = str(status.get("state") or "").lower() if isinstance(status, dict) else ""
             failed = any(word in state for word in ("fail", "error", "cancel"))
@@ -583,9 +624,10 @@ class Cloud:
             reads += 1
             if state in PULL_OUTCOMES:
                 idle_since = None
-            elif not failed and self._fetched_whole(saved, size, before):
-                break
             else:
+                facts = None if failed else self._file_facts(saved)
+                if facts is not None and facts[0] == size and facts != before:
+                    break
                 idle_since = _clock() if idle_since is None else idle_since
                 if _clock() - idle_since >= PULL_IDLE_GRACE:
                     raise PrinterError(tr(PULL_FAILED) % tr(PULL_STOPPED))
@@ -600,25 +642,21 @@ class Cloud:
             time.sleep(PULL_POLL)
         if cancelled and cancelled():
             raise UploadCancelled()
-        try:
-            self.metadata(saved)
-        except PrinterError as e:
-            raise PrinterError(tr(PULL_FAILED) % e) from e
-        self._fetched[name] = saved
+        # Both the caller's name and the path in the upload receipt identify the same transfer.
+        self._fetched[name] = self._fetched[saved] = saved, facts, cancelled
         return {"item": {"path": saved, "root": "gcodes"}, "action": "create_file"}
 
     def _file_facts(self, saved):
-        """(size, modified) of the U1's file `saved`, None when it isn't there."""
+        """Compare the U1's upload metadata before the pull and again before starting."""
         try:
             meta = self.metadata(saved)
+        except (CloudOffline, AccountProblem, snapid.CloudError):
+            raise   # losing the session does not establish that no file existed
         except PrinterError:   # not there (yet)
             return None
-        return (meta.get("size"), meta.get("modified")) if isinstance(meta, dict) and meta else None
-
-    def _fetched_whole(self, saved, size, before):
-        """The file is there at the uploaded size, written since the fetch was asked for."""
-        now = self._file_facts(saved)
-        return now is not None and now[0] == size and now != before
+        if not isinstance(meta, dict) or type(meta.get("size")) is not int or meta["size"] < 0:
+            return None
+        return meta["size"], meta.get("modified"), meta.get("uuid"), meta.get("sha256")
 
     def _lan_only(self, *args, **kwargs):
         raise PrinterError(tr(LAN_ONLY))
@@ -633,37 +671,40 @@ _current_lock = threading.Lock()
 _sessions = itertools.count(1)
 
 
-def _same_account(link):
-    """The link's account is still signed in as the same user, in the same region."""
-    account = link.account
-    return (account.signed_in and account.email == link.email and account.region == link.region
-            and getattr(account, "since", None) == getattr(link, "since", None))   # a sign-in again (even as the same user): new session
-
-
-def configure(account, sn, folder, device_id="", name=""):
+def configure(account, sn, folder, device_id="", name="", *, identity=None, selected=None):
     """Use the account's printer `sn` (None: none). An unchanged printer and account keep their broker session; the
     old one is closed on its own thread (it may be in the middle of a login: never wait for that here). Returns the
     Link now in use, or None."""
-    signed_in = account is not None and account.signed_in
     old = None
     with _current_lock:
+        observed = account.identity if account is not None else None
+        if identity is not None and identity != observed:
+            return None   # the choice was checked for another sign-in; don't displace a newer link
         link = _current["link"]
-        if link is not None and (not sn or not signed_in or link.sn != sn or link.account is not account
-                                 or link._closed or not _same_account(link)):
+        if link is not None and (not sn or not observed or link.sn != sn or link.account is not account
+                                 or link._closed or link.identity != observed or _current["device_id"] != device_id):
+            link._closed = True   # revoke the old target now, even if the close worker waits behind a login
             old, link = link, None
-        if sn and signed_in and link is None:
-            link = Link(account, sn, folder)
+        if sn and observed and link is None:
+            link = Link(account, sn, folder, identity=observed, selected=selected)
         _current.update(link=link, device_id=device_id, name=name)
     if old is not None:
         threading.Thread(target=old.close, name="u1control-cloud-close", daemon=True).start()
     return link
 
 
+def configured_key():
+    """Last target, even when revoked. A different key tells the page to refresh the service."""
+    with _current_lock:
+        link = _current["link"]
+        return link.target_key if link is not None else ""
+
+
 def current():
     """A Cloud client of the configured printer, or None (signed out, or signed in to another account since)."""
     with _current_lock:
         link = _current["link"]
-        ok = link is not None and not link._closed and _same_account(link)
+        ok = link is not None and not link._closed and link.account.identity == link.identity
         return Cloud(link, _current["device_id"], _current["name"]) if ok else None
 
 

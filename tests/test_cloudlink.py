@@ -152,14 +152,18 @@ class FakeAccount:
     def __init__(self, cert):
         self.cert, self.cert_calls, self.uploads, self._origins = cert, 0, [], set()
 
-    def mqtt_cert(self):
+    @property
+    def identity(self):
+        return (self.region, self.email, getattr(self, "since", None)) if self.signed_in else None
+
+    def mqtt_cert(self, *, session=None):
         self.cert_calls += 1
         return dict(self.cert)
 
     def used(self, url):
         self._origins.add(url)
 
-    def upload(self, device_id, path, name, cancelled=None, progress=None):
+    def upload(self, device_id, path, name, cancelled=None, progress=None, *, session=None, check=None):
         self.uploads.append((device_id, name))
         return "https://files.example.com/u/1234_%s" % name
 
@@ -285,7 +289,7 @@ class CloudTests(Broker):
 
     def test_upload_goes_through_the_cloud_and_the_u1_fetches_it(self):
         states = iter([{"state": "downloading", "percent": 40}, {"state": "idle"}])
-        written = iter(range(100))   # the file is written again by this fetch (its modified time moves on)
+        written = iter((1, 2, 2))   # before the fetch, after writing, and unchanged at print start
         self.answers({"server.files.pull": {"state": "success"}, "server.files.get_status": lambda p: next(states),
                       "server.files.metadata": lambda p: {"size": 4, "modified": next(written)},
                       "printer.print.start": "ok"})
@@ -320,7 +324,7 @@ class CloudTests(Broker):
         written = iter(range(100))
         self.answers({"server.files.pull": {"state": "success"}, "server.files.get_status": lambda p: next(states),
                       "server.files.metadata": lambda p: {"size": 4, "modified": next(written)}})
-        self.account.upload = lambda *a: "https://files.example.com/u/..%2F..%2Fconfig%2Fprinter.cfg"
+        self.account.upload = lambda *a, **kw: "https://files.example.com/u/..%2F..%2Fconfig%2Fprinter.cfg"
         cloud = cloudlink.Cloud(self.link)
         path = os.path.join(self.folder, "part.gcode")
         with open(path, "wb") as f:

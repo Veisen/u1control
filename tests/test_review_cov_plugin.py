@@ -341,6 +341,19 @@ class PageTests(Base):
         self.p.handle({"type": "hello", "id": 2})
         self.assertEqual(ran, [1])
 
+    def test_file_changes_require_the_pages_selection_generation(self):
+        svc = self.ns["service"]()
+        with mock.patch.object(svc.jobs, "put") as enqueue:
+            rid = 0
+            for cmd in ("delete", "move", "rename", "mkdir", "print_file", "timelapse_delete"):
+                for gen in (None, True, "2"):
+                    rid += 1
+                    self.p.handle({"type": "cmd", "cmd": cmd, "gen": gen, "id": rid})
+                    enqueue.assert_not_called()
+                    self.assertIn("selected printer changed", self.replies(rid)[0]["error"])
+            self.p.handle({"type": "cmd", "cmd": "delete", "gen": svc.generation, "id": 91, "args": {"path": "gcodes/a.gcode"}})
+            enqueue.assert_called_once_with((91, "delete", {"path": "gcodes/a.gcode"}, svc._snapshot()))
+
     def test_sync_project_job_failure_says_so(self):
         svc = self.ns["service"]()
         svc.last_view = {"heads": [], "rfid": []}
@@ -468,8 +481,9 @@ class PageTests(Base):
 
     def test_save_settings_starts_or_stops_the_bridge_before_the_preset_pass(self):   # review r3
         order = []
-        with mock.patch.dict(self.ns, {"sync_bridge": lambda: order.append("bridge"), "bridge_wanted": lambda cfg: True,
-                                       "bridge_problem": lambda: "port 8766 not opened"}):
+        # Restoring the entire module dictionary would discard the service created during Save.
+        with mock.patch.multiple("u1control", sync_bridge=lambda: order.append("bridge"), bridge_wanted=lambda cfg: True,
+                                 bridge_problem=lambda: "port 8766 not opened"):
             self.p._auto_pipeline = lambda: order.append("pipeline")
             self.p.handle({"type": "save_settings", "id": 3, "settings": {"snapmaker_cloud": True}})
         self.assertEqual(order, ["bridge", "pipeline"])   # a cloud U1 chosen: the preset pass sees the running bridge
@@ -538,7 +552,11 @@ class PlanAndBridgeTests(Base):
     def test_apply_host_survives_notification_failure(self):
         self.orca.host.ui.push_notification = boom
         name = self.orca.host.preset_bundle().current_printer_preset().name
-        self.assertEqual(self.ns["apply_host"]((name, {"print_host": "10.0.0.9"}, self.ns["HOST_ADDED"])), name)
+        store = self.ns["get_store"](None)
+        store.update({"host": "10.0.0.9"})
+        plan = self.ns["host_plan"](store.effective())
+        self.assertEqual(plan[:3], (name, {"print_host": "10.0.0.9"}, self.ns["HOST_ADDED"]))
+        self.assertEqual(self.ns["apply_host"](plan), name)
         self.assertEqual(self.orca.printer_calls, [{"print_host": "10.0.0.9"}])
         self.assertTrue(self.logs("notification failed"))
 
@@ -547,19 +565,99 @@ class PlanAndBridgeTests(Base):
         self.assertEqual(self.ns["direct_address"]("127.0.0.1:8766", "k"), ("", ""))
         self.assertTrue(self.logs("print bridge: no default U1"))
 
-    def test_bridge_upload_printer_error_is_refused_502(self):
+    def bridge_failure(self, stage, *, receipt=None, accepted=False, status=None, reason="timed out", start=True):
         ns = self.ns
-        ns["get_store"](None).update({"host": "10.0.0.9"})
-        client = Client()
-        client.upload = mock.Mock(side_effect=ns["PrinterError"]("timed out"))
-        ns["Moonraker"] = lambda *a, **k: client
-        fd, path = tempfile.mkstemp(suffix=".gcode")
-        os.close(fd)
-        self.addCleanup(os.remove, path)
+        left, right = "left.invalid", "right.invalid"
+        store = ns["get_store"](None)
+        store.data.update(active_printer=left, printers=[{"name": "Left", "host": left, "api_key": "qa-marker"},
+                                                        {"name": "Right", "host": right, "api_key": ""}])
+        error = reason if isinstance(reason, ns["PrinterError"]) else ns["PrinterError"](reason)
+        error.status = status
+        calls, effects = [], []
+
+        def call(op, result=None):
+            calls.append(op)
+            if op == "upload":
+                store.data["active_printer"] = right
+            if op != "query" and (op != stage or accepted):
+                effects.append(op)
+            if op == stage:
+                raise error
+            return result
+
+        client = Client(address=left)
+        client.query = lambda objects: call("query", {})
+        client.upload = lambda path, name, **kw: call("upload", receipt)
+        client.print_start = lambda name: call("start")
+        ns["Moonraker"] = mock.Mock(return_value=client)
+        ns["bridge_key"] = lambda: "bridge-marker"
+        path = os.path.join(self.storage, "part.gcode")
+        pathlib.Path(path).write_text(SAMPLE, encoding="utf-8")
+        self.logged.clear()
         with self.assertRaises(ns["bridge"].Refused) as caught:
-            ns["_bridge_upload"](path, "part.gcode", 1, False)
+            ns["_bridge_upload"](path, "part.gcode", 1, start)
         self.assertEqual(caught.exception.status, 502)
-        self.assertTrue(self.logs("did not take"))
+        ns["Moonraker"].assert_called_once_with(left, "qa-marker", timeout=10)
+        self.assertEqual(calls, {"query": ["query"], "upload": ["query", "upload"],
+                                 "start": ["query", "upload", "query", "start"]}[stage])
+        self.assertEqual(effects, (["upload"] if stage == "start" else []) + ([stage] if accepted else []))
+        message = str(caught.exception)
+        self.assertIn("Left", message)
+        self.assertNotIn("Right", message)
+        return message
+
+    def test_bridge_upload_printer_error_is_refused_502(self):
+        self.assertIn("file was not sent", self.bridge_failure("query"))
+        lost = self.bridge_failure("upload", accepted=True, start=False)
+        self.assertIn("file may have arrived", lost)
+        self.assertIn("No print start was requested", lost)
+        self.assertIn("timed out", lost)
+        self.assertNotIn("send again", lost)
+        self.assertTrue(self.logs("timed out"))
+        self.assertFalse(self.logs("did not take"))
+        self.assertEqual(lost, self.bridge_failure("upload", start=False))
+
+    def test_bridge_unconfirmed_receipt_does_not_repeat_start_or_advice(self):
+        error = self.ns["moonraker"].UploadUnconfirmed("bad receipt qa-marker")
+        message = self.bridge_failure("upload", accepted=True, reason=error)
+        self.assertEqual(message.count("file may have arrived"), 1)
+        self.assertIn("No print start was requested", message)
+        self.assertIn("bad receipt", message)
+        self.assertNotIn("qa-marker", message)
+        self.assertNotIn("send again", message)
+
+    def test_bridge_lost_start_reply_does_not_invite_a_second_print(self):
+        item = {"path": "part.gcode", "root": "gcodes"}
+        lost = self.bridge_failure("start", receipt={"item": item}, accepted=True)
+        self.assertEqual(lost, self.bridge_failure("start", receipt={"result": {"item": item}}))
+        self.assertIn("confirmed receipt of the file", lost)
+        self.assertIn("Printing may already be in progress", lost)
+        self.assertIn("do not repeat", lost)
+        self.assertNotIn("send again", lost)
+        self.assertFalse(self.logs("did not take"))
+        for receipt in ({}, {"item": {**item, "path": "other.gcode"}}, {"item": {**item, "root": "config"}},
+                        {"item": item, "error": "failed"}):
+            message = self.bridge_failure("start", receipt=receipt)
+            self.assertIn("File delivery was not confirmed", message)
+            self.assertIn("Printing may already be in progress", message)
+
+    def test_bridge_refusal_keeps_the_reason_without_echoing_a_key_or_url(self):
+        for stage in ("upload", "start"):
+            message = self.bridge_failure(stage, status=409, reason="busy qa-marker bridge-marker https://left.invalid/private")
+            self.assertIn("refused", message)
+            self.assertIn("HTTP 409", message)
+            self.assertIn("busy", message)
+            self.assertNotIn("Printing may already", message)
+            for value in ("qa-marker", "bridge-marker", "left.invalid", "/private"):
+                self.assertNotIn(value, message)
+                self.assertFalse(self.logs(value))
+
+    def test_bridge_uncertain_start_is_localized(self):
+        self.ns["i18n"].use("pt-BR")
+        message = self.bridge_failure("start", accepted=True)
+        self.assertIn("impressão pode estar em andamento", message)
+        self.assertIn("não repita", message)
+        self.assertNotIn("envie de novo", message)
 
     def test_sync_bridge_stops_an_unwanted_bridge(self):
         stopped = threading.Event()

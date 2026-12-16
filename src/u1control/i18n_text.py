@@ -16,6 +16,26 @@ def _m(pt, es, de, zh):
 
 
 MESSAGES = {
+    "The active print changed or could not be verified. Nothing was cancelled.": _m(
+        "A impressão em andamento mudou ou não pôde ser verificada. Nada foi cancelado.",
+        "La impresión en curso cambió o no se pudo verificar. No se canceló nada.",
+        "Der laufende Druck hat sich geändert oder konnte nicht überprüft werden. Es wurde nichts abgebrochen.",
+        "当前打印任务已更改或无法确认。未取消任何打印任务。"),
+    "T%d changed. Check the spool, nozzle and pressure advance before saving again.": _m(
+        "T%d mudou. Confira a bobina, o bico e o avanço de pressão antes de salvar novamente.",
+        "T%d ha cambiado. Comprueba la bobina, la boquilla y el avance de presión antes de volver a guardar.",
+        "T%d hat sich geändert. Prüfen Sie vor dem erneuten Speichern Spule, Düse und Druckvorschub.",
+        "T%d 已更改。请先核对料盘、喷嘴和压力提前量，再重新保存。"),
+    "The file changed or is unavailable. Refresh Files and select it again.": _m(
+        "O arquivo mudou ou não está disponível. Atualize a lista de arquivos e selecione-o novamente.",
+        "El archivo ha cambiado o no está disponible. Actualiza la lista de archivos y vuelve a seleccionarlo.",
+        "Die Datei wurde geändert oder ist nicht verfügbar. Aktualisieren Sie die Dateiliste und wählen Sie die Datei erneut aus.",
+        "文件已更改或不可用。请刷新文件列表并重新选择。"),
+    "U1 Control uploads are off for external print setup. Use a direct LAN preset with printer agents off.": _m(
+        "O envio pelo U1 Control está desativado para usar uma configuração de impressão externa. Use um perfil de rede local direta com os agentes de impressora desativados.",
+        "Se desactivaron los envíos de U1 Control para usar una configuración de impresión externa. Usa un perfil de red local directa con los agentes de impresora desactivados.",
+        "Für die externe Druckeinrichtung sind Uploads über U1 Control deaktiviert. Verwenden Sie ein direktes LAN-Profil ohne Druckeragenten.",
+        "使用外部打印设置时，U1 Control 会停用上传。请关闭打印机代理，使用直连局域网的打印机预设。"),
     "U1 print setup already done for this G-code; nothing sent again": _m(
         "o preparo da impressão na U1 já foi feito para este G-code; nada foi enviado de novo",
         "la preparación de impresión de la U1 ya se hizo para este G-Code; no se envió nada de nuevo",
@@ -60,6 +80,11 @@ MESSAGES = {
     "this G-code was not sliced for a Snapmaker U1": _m(
         "este G-code não foi fatiado para uma Snapmaker U1", "este G-Code no se laminó para una Snapmaker U1",
         "dieser G-Code wurde nicht für einen Snapmaker U1 gesliced", "此 G-code 不是为 Snapmaker U1 切片的"),
+    "the G-code selects the mixed (virtual) filament %s, which no U1 toolhead holds; slice it again so OrcaSlicer resolves it to its physical filaments": _m(
+        "o G-code seleciona o filamento misto (virtual) %s, que nenhum cabeçote da U1 contém; fatie de novo para o OrcaSlicer resolvê-lo nos filamentos físicos",
+        "el G-code selecciona el filamento mixto (virtual) %s, que ningún cabezal de la U1 contiene; lamine de nuevo para que OrcaSlicer lo resuelva en sus filamentos físicos",
+        "der G-Code wählt das gemischte (virtuelle) Filament %s, das in keinem Werkzeugkopf des U1 steckt; slicen Sie erneut, damit OrcaSlicer es in seine physischen Filamente auflöst",
+        "G-code 选择了混合（虚拟）耗材 %s，U1 的任何打印头都没有它；请重新切片，让 OrcaSlicer 将其解析为实际耗材"),
     "%s. Pick other slots in the print dialog, or load the filament.": _m(
         "%s. Escolha outros slots na janela de impressão ou carregue o filamento.",
         "%s. Elija otras ranuras en el diálogo de impresión o cargue el filamento.",
@@ -903,16 +928,56 @@ MESSAGES = {
         'la U1 elegida en la preparación de la impresión ya no está en Ajustes > Impresoras; envíe de nuevo',
         'der in der Druckvorbereitung gewählte U1 ist nicht mehr unter Einstellungen > Drucker; senden Sie erneut',
         '打印准备中选择的 U1 已不在 设置 > 打印机 中；请重新发送'),
+    "The U1 print bridge needs plain G-code. Turn off “Use 3MF instead of G-code” in the printer preset and send again.": _m(
+        "A ponte de impressão da U1 precisa de G-code simples. Desative “Usar 3MF em vez de G-code” no perfil da impressora e envie de novo.",
+        "El puente de impresión de la U1 necesita G-code simple. Desactive «Utiliza 3MF en lugar de G-code» en el perfil de la impresora y envíe de nuevo.",
+        "Die Druckbrücke der U1 braucht reinen G-Code. Schalten Sie „Benutze 3MF statt G-Code“ im Druckerprofil aus und senden Sie erneut.",
+        "U1 打印桥需要纯 G-code。请在打印机预设中关闭“使用 3MF 代替 G-code”，然后重新发送。"),
     "%s is busy (%s): the file is sent and nothing is started; print it from Files when it is free": _m(
         "%s está ocupada (%s): o arquivo foi enviado e nada foi iniciado; imprima-o em Arquivos quando ela estiver livre",
         "%s está ocupada (%s): el archivo se envió y no se inició nada; imprímalo desde Archivos cuando esté libre",
         "%s ist beschäftigt (%s): Die Datei wurde gesendet, nichts wurde gestartet; drucken Sie sie unter Dateien, sobald er frei ist",
         "%s 正忙（%s）：文件已发送，未开始任何打印；空闲后可在“文件”中打印"),
-    '%s did not answer; check that it is on, then send again': _m(
-        '%s não respondeu; confira se está ligada e envie de novo',
-        '%s no respondió; compruebe que esté encendida y envíe de nuevo',
-        '%s hat nicht geantwortet; prüfen Sie, ob er eingeschaltet ist, und senden Sie erneut',
-        '%s 没有响应；请确认它已开机，然后再发送'),
+    "U1 chosen for this upload": _m(
+        "U1 escolhida para este envio",
+        "U1 elegida para este envío",
+        "Für diesen Upload ausgewählter U1",
+        "此次上传所选的 U1"),
+    "The file was not sent.": _m(
+        "O arquivo não foi enviado.",
+        "El archivo no se envió.",
+        "Die Datei wurde nicht gesendet.",
+        "未发送文件。"),
+    "The upload was refused. No print start was requested.": _m(
+        "O envio foi recusado. O início da impressão não foi solicitado.",
+        "Se rechazó la carga del archivo. No se solicitó el inicio de la impresión.",
+        "Der Upload wurde abgelehnt. Der Druckstart wurde nicht angefordert.",
+        "上传被拒绝。未请求开始打印。"),
+    "The file may have arrived. No print start was requested. Check Files on this U1. If in doubt, do not resend the file.": _m(
+        "O arquivo pode ter chegado. O início da impressão não foi solicitado. Confira Arquivos nesta U1. Na dúvida, não reenvie o arquivo.",
+        "Es posible que el archivo haya llegado. No se solicitó el inicio de la impresión. Consulte Archivos en esta U1. Si tiene dudas, no vuelva a enviar el archivo.",
+        "Die Datei ist möglicherweise angekommen. Der Druckstart wurde nicht angefordert. Prüfen Sie „Dateien“ auf diesem U1. Senden Sie die Datei im Zweifel nicht erneut.",
+        "文件可能已送达。未请求开始打印。请查看这台 U1 上的“文件”。如不确定，请勿重复发送文件。"),
+    "The U1 confirmed receipt of the file.": _m(
+        "A U1 confirmou o recebimento do arquivo.",
+        "La U1 confirmó la recepción del archivo.",
+        "Der U1 hat den Empfang der Datei bestätigt.",
+        "U1 已确认收到文件。"),
+    "File delivery was not confirmed.": _m(
+        "O recebimento do arquivo não foi confirmado.",
+        "No se confirmó la recepción del archivo.",
+        "Der Empfang der Datei wurde nicht bestätigt.",
+        "未确认文件是否送达。"),
+    "%s The start request was refused. Check this U1's status.": _m(
+        "%s O pedido de início foi recusado. Confira o estado desta U1.",
+        "%s Se rechazó la solicitud de inicio de impresión. Compruebe el estado de esta U1.",
+        "%s Der Druckstart wurde abgelehnt. Prüfen Sie den Status dieses U1.",
+        "%s开始打印的请求被拒绝。请检查这台 U1 的状态。"),
+    "%s The print start was not confirmed. Printing may already be in progress. Check this U1's status. If in doubt, do not repeat the request.": _m(
+        "%s O início da impressão não foi confirmado. A impressão pode estar em andamento. Confira o estado desta U1. Na dúvida, não repita o pedido.",
+        "%s No se confirmó el inicio de la impresión. Es posible que ya se esté imprimiendo. Compruebe el estado de esta U1. Si tiene dudas, no repita la solicitud.",
+        "%s Der Druckstart wurde nicht bestätigt. Der Druck läuft möglicherweise bereits. Prüfen Sie den Status dieses U1. Wiederholen Sie die Anfrage im Zweifel nicht.",
+        "%s未确认是否已开始打印。打印可能已在进行中。请检查这台 U1 的状态。如不确定，请勿重复发送请求。"),
     "Settings not saved: another OrcaSlicer window is saving them. Try again.": _m(
         "Configurações não salvas: outra janela do OrcaSlicer está salvando-as. Tente de novo.",
         "Ajustes no guardados: otra ventana de OrcaSlicer los está guardando. Inténtalo de nuevo.",
@@ -1126,6 +1191,21 @@ MESSAGES = {
         'la U1 aún tiene un mapa de cabezales de una impresión que no empezó; reinicie la U1 (o inicie y cancele cualquier impresión en ella) y vuelva a imprimir',
         'die U1 hat noch eine Druckkopf-Zuordnung von einem Druck, der nicht gestartet wurde; starten Sie die U1 neu (oder starten Sie einen beliebigen Druck darauf und brechen Sie ihn ab) und drucken Sie dann erneut',
         'U1 仍保留着一个未开始的打印的打印头映射；请重启 U1（或在其上启动并取消任意一次打印），然后再次打印'),
+    "Could not check the active print. Try again when the U1 reports its status.": _m(
+        "Não foi possível verificar a impressão em andamento. Tente de novo quando a U1 informar o estado.",
+        "No se pudo comprobar la impresión en curso. Vuelva a intentarlo cuando la U1 indique su estado.",
+        "Der laufende Druck konnte nicht geprüft werden. Versuchen Sie es erneut, wenn der U1 seinen Status meldet.",
+        "无法检查当前打印任务。请在 U1 报告状态后重试。"),
+    "The file %s is in use. Wait for the print to finish before changing it or its folders.": _m(
+        "O arquivo %s está em uso. Espere a impressão terminar antes de alterar o arquivo ou as pastas que o contêm.",
+        "El archivo %s está en uso. Espere a que termine la impresión antes de cambiar el archivo o las carpetas que lo contienen.",
+        "Die Datei %s wird verwendet. Warten Sie bis zum Druckende, bevor Sie die Datei oder ihre Ordner ändern.",
+        "文件 %s 正在使用中。请等到打印结束后再修改此文件或其所在的文件夹。"),
+    "The toolhead map changed or is unavailable. Check it before printing again.": _m(
+        "O mapa de cabeças mudou ou está indisponível. Confira o mapa antes de imprimir de novo.",
+        "La asignación de cabezales cambió o no está disponible. Compruébela antes de volver a imprimir.",
+        "Die Druckkopf-Zuordnung hat sich geändert oder ist nicht verfügbar. Prüfen Sie sie, bevor Sie erneut drucken.",
+        "打印头映射已更改或不可用。请在重新打印前检查映射。"),
     "the U1 holds the toolhead map %s from an earlier print setup; print again and confirm it, or restart the U1 to clear it": _m(
         'a U1 tem o mapa de cabeças %s de uma configuração de impressão anterior; imprima de novo e confirme-o, ou reinicie a U1 para limpá-lo',
         'la U1 tiene el mapa de cabezales %s de una configuración de impresión anterior; vuelva a imprimir y confírmelo, o reinicie la U1 para borrarlo',

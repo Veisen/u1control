@@ -654,13 +654,14 @@ class MoonrakerTests(unittest.TestCase):
         with self.assertRaisesRegex(PrinterError, "upload failed"):
             mr.upload(path, "a.gcode")
 
-    def test_upload_answer_that_is_not_json_is_empty(self):
+    def test_upload_answer_that_is_not_json_does_not_confirm_the_file(self):
         fd, path = tempfile.mkstemp()
         os.close(fd)
         self.addCleanup(os.remove, path)
         mr = Moonraker("10.0.0.9", opener=Opener(Resp(b"<html>ok</html>")))
         mr.base = mr.candidates[0]
-        self.assertEqual(mr.upload(path, "a.gcode"), {})
+        with self.assertRaisesRegex(PrinterError, "file may have arrived"):
+            mr.upload(path, "a.gcode")
 
     def test_delete_directory_sends_force(self):
         opener = Opener(Resp(b'{"result": {"ok": 1}}'))
@@ -926,7 +927,16 @@ class ServiceCommandTests(unittest.TestCase):
         self.run_cmd("pause")
         self.client.pause.assert_called_once()
         self.client.cancel.return_value = "c"
-        self.assertEqual(self.run_cmd("cancel")["result"], "c")
+        self.assertIn("error", self.run_cmd("cancel"))
+        self.client.cancel.assert_not_called()
+        self.svc.firmware_sure = True
+        self.client.metadata.return_value = {"estimated_time": 100}
+        self.client.query.return_value = idle_status("paused")
+        self.client.query.return_value["print_stats"]["filename"] = "part.gcode"
+        self.svc._push_status()
+        job = {key: self.svc.last_view[key] for key in ("job_id", "filename")}
+        self.assertEqual(self.run_cmd("cancel", job=job)["result"], "c")
+        self.client.cancel.assert_called_once_with()
         self.run_cmd("resume")
         self.client.resume.assert_called_once()
 

@@ -92,7 +92,7 @@ From a file:
 | Settings | Bed mesh, input shaper and flow calibration, the Extended Firmware's settings, restart Klipper, restart Moonraker and reboot. |
 | Plugins > Run | **Check U1 connection**, **Sync U1 toolheads to project filaments**, **Apply Snapmaker Orca U1 process tuning** and **Set up U1 Control** (the setup guide, also in Settings > General > Setup guide). |
 | AI assistants | With OrcaSlicer 2.6's MCP server on, an AI assistant (Claude, Codex, Cursor and others) can read each U1's status, toolheads and files. The camera, pausing, starting prints, heating and other control are off until you allow them per printer in Settings > AI assistants. [How it works and what it can't stop](docs/mcp.md). |
-| Nozzles and pressure advance | The print setup warns when a filament was sliced for a Standard nozzle and goes to a High Flow one, or the other way round (firmware 1.6.0+). Save a toolhead's pressure advance to its Spoolman spool and apply it at print start when you choose to. |
+| Nozzles and pressure advance | The print setup warns when a filament was sliced for a Standard nozzle and goes to a High Flow one, or the other way round (firmware 1.6.0+). Save a toolhead's pressure advance to its Spoolman spool and apply it at print start when you choose to. The chosen value also takes the place of OrcaSlicer's fixed per-filament default (`SET_PRESSURE_ADVANCE ADVANCE=..; Override pressure advance value` after each tool change) on the toolhead each filament is mapped to, so those lines no longer undo it. Only a line placed where the slicer places it, with PA on, adaptive PA off and the filament's own value in the file's settings, is changed (and can be changed back); manual commands, adaptive PA and calibration (PA tower) stay as they are. A hand-written line with the same text in the same place cannot be told apart and is changed too. |
 | multiACE | With [multiACE](https://github.com/decay71/multiACE), U1 Control leaves the toolhead routing and the file to it, and a Dashboard widget shows the ACE units, slots, humidity and drying. |
 | Spooler | With [Spooler](https://github.com/bloodf/spooler) installed, each toolhead gets Spooler's filament profile and the **Spools** tab lists Spooler's stock. |
 
@@ -110,14 +110,18 @@ Most of it works on the stock firmware:
 | Firmware settings | no | yes |
 | Power-loss resume | yes | yes |
 
-**Snapmaker Cloud (experimental, off by default).** Sign in to your Snapmaker account in Settings > Snapmaker Cloud,
-with your email and password or a code sent to your email, and choose your U1. The tab then shows and controls that
-U1 through Snapmaker Cloud, also away from your network: status, temperatures, toolheads, pause, resume, stop, the
-emergency stop, G-code, files, and OrcaSlicer's Print and Send. Snapmaker Orca isn't needed. The camera, the
-touchscreen view and file previews stay on your network. U1 Control sends your password to Snapmaker only as the
-one-way code Snapmaker's own sign-in uses and never keeps it; it keeps the sign-in (tokens) in its data folder,
-readable only by you. Not signed in, it falls back to the read-only view of the U1 selected in Snapmaker Orca, while
-Snapmaker Orca is open and signed in.
+**Snapmaker Cloud (experimental, off by default).** Keep OrcaSlicer open. Snapmaker Orca can stay closed.
+In Settings > Snapmaker Cloud, sign in with your email and password or an emailed code. Choose your U1.
+If you chose it in an older version, confirm it once so the plugin can match it to your account and region.
+
+If another window changes the connection, choose the printer again in this window. After a new sign-in,
+run print setup again before sending a job that was prepared in the previous session.
+
+The tab can show status, temperatures and toolheads, manage files and send controls remotely.
+For Print and Send, use a user preset with the U1 Control print bridge. Cloud transfers use Snapmaker's
+storage and require a single upload URL. Camera, touchscreen, file previews and downloads need the local network.
+The plugin keeps the sign-in tokens in its data folder and never saves the password.
+While signed out, you can enable read-only access through an open, signed-in Snapmaker Orca.
 
 Every detail is in [docs/features.md](docs/features.md), and every setting in [docs/settings.md](docs/settings.md).
 
@@ -127,7 +131,7 @@ Every detail is in [docs/features.md](docs/features.md), and every setting in [d
 1. In OrcaSlicer, select your Snapmaker U1 printer. Open the U1 Control tab: it lists the U1s on your network; pick yours with **Use** (OrcaSlicer may ask once whether U1 Control can reach it). You can still enter the IP address yourself (the Wi-Fi icon next to the printer name). Without an address OrcaSlicer offers only **Export G-code**; in Automagic mode U1 Control fills it in from the U1 you picked, in a printer preset you saved yourself. OrcaSlicer's own "Snapmaker U1" preset is never changed: U1 Control shows the address to enter instead (or save a copy of the preset and select it). A U1 that gets a new address after a reboot is followed by its serial.
 2. Open the **U1 Control** tab next to Prepare, Preview and Device. The **Dashboard** shows the print, the bed and the four toolheads. **Start camera** turns the picture on.
 3. In Automagic mode the plugin adds **U1 print setup** to your U1 process preset. Save the preset to keep it. In Expert mode, add it yourself under **Process > Others > Slicing Pipeline Plugin**.
-4. Slice and press **Print**. When a choice is needed, the **U1 print setup** window opens: check **Filament mapping** and the print options, then press **Apply & continue**.
+4. Slice and press **Print**. By default, **U1 print setup** opens for each newly sliced job. Check **Filament mapping** and the print options, then press **Apply & continue**.
 5. Follow the print on the **Dashboard**, where **Pause**, **Resume**, **Cancel print** and **Emergency stop** are. **Files** lists what is on the printer.
 
 <p align="center">
@@ -137,13 +141,13 @@ Every detail is in [docs/features.md](docs/features.md), and every setting in [d
   </picture>
 </p>
 
-Automagic is the default mode: everything that can run by itself does, and the window opens only for the first print, an empty toolhead, another material, two filaments for one toolhead, or no exact material match. Expert turns each step into a setting, and your Expert choices are kept while Automagic is on.
+**Automagic** matches the toolheads for you and opens print setup even when every material matches. To skip the window, switch to **Expert** and turn off **Show print setup before sending**. Your Expert choices are saved while Automagic is on. If the G-code already carries U1 Control's print setup marker, sending it again skips the second window.
 
 Everything above works with OrcaSlicer as it comes: you don't need OrcaSlicer's printer agents. They are optional. To use OrcaSlicer's own Print dialog instead, tick **Use printer agents instead of print hosts** in **Preferences > Developer > Experimental Features**, restart OrcaSlicer, then set **Printer Agent** to `u1control` in a copy of your U1 printer preset. **Settings > About > Requirements** in the U1 Control tab shows whether OrcaSlicer uses the agent. The U1 Control print setup window then opens after OrcaSlicer's dialog, starting from the slots you picked there. [The steps and what each box does](docs/features.md#printer-agent).
 
 ## 🔒 Privacy and safety
 
-By default, U1 Control talks only to your printer and, if you set one up, to your Spoolman server, on your local network, and sends nothing to the internet. With Snapmaker Cloud turned on and your Snapmaker account signed in, it talks to Snapmaker's sign-in and account servers and the Snapmaker Cloud connection of your U1, and uploads the files you print that way to Snapmaker's file storage. Not signed in, it only reads Snapmaker Orca's local connection on this computer (127.0.0.1) and its lock file, and sends nothing there.
+By default, U1 Control talks only to your printer and, if you set one up, to your Spoolman server, on your local network, and sends nothing to the internet. With Snapmaker Cloud turned on and your Snapmaker account signed in, it talks to Snapmaker's sign-in and account servers and the Snapmaker Cloud connection of your U1, and uploads the files you print that way to Snapmaker's file storage. Only the optional read-only setting accesses Snapmaker Orca's lock file and local helper on this computer (127.0.0.1), and only while signed out here.
 
 | Action | Detail |
 |---|---|
@@ -159,6 +163,14 @@ Every automated test runs against a fake printer. See [what the tests cover](doc
 ## ❓ FAQ
 
 <details>
+<summary>Why did the Device tab stop reconnecting through my reverse proxy?</summary>
+
+OrcaSlicer can save just the host and port, leaving out HTTPS and the part of the address that identifies a particular printer. U1 Control keeps local hashes of the device and route when you connect through HTTPS or a proxy path. Those hashes contain no API key. If it cannot match the saved route, it refuses the connection to avoid selecting another printer.
+
+Check the complete address in the selected preset and U1 Control, including the protocol, port and path. When two printers share a proxy and OrcaSlicer sends only a short address, give each printer a distinct host or port. After a route change in another window, reconnect using the complete address before sending a job. A saved selection from an older version may have no matching record yet.
+</details>
+
+<details>
 <summary>Do I need the Extended Firmware?</summary>
 
 No. Print setup, the camera, toolheads, Snapmaker RFID tags, Spoolman, files, time-lapses and power-loss resume work on the stock firmware. The Extended Firmware adds OpenRFID, OpenSpool and NTAG tags, the firmware settings and the Remote Screen. U1 Control finds out which firmware the printer runs by itself.
@@ -167,13 +179,15 @@ No. Print setup, the camera, toolheads, Snapmaker RFID tags, Spoolman, files, ti
 <details>
 <summary>OrcaSlicer says "Capability collision" (or "Capability conflict") for "U1 print setup". What is wrong?</summary>
 
-Two copies of U1 Control are installed, and OrcaSlicer runs only one. This happens after installing from a file and also subscribing on Orca Cloud, or after installing a second download that the browser saved as `u1control_any (1).whl`. Keep one: in OrcaSlicer's **Plugins** dialog, remove the other copy, then restart OrcaSlicer. **Settings > About > Requirements** in the U1 Control tab shows where the other copy is installed. To update a file install, install the new `u1control_any.whl` under the same file name, so it replaces the old copy.
+Check **Plugins** and **U1 Control > Settings > About > Requirements** for a second installation. A local wheel and an Orca Cloud subscription, or a second download named `u1control_any (1).whl`, can register the same capability twice. If you find two copies, keep one, remove the extra copy in **Plugins** and restart OrcaSlicer. For local updates, keep the original file name.
+
+If you also use **Set & Send**, start with that plugin disabled. In **U1 Control > Settings > Printing**, turn on **Use another print setup plugin**, save and restart all OrcaSlicer windows. [Check your LAN preset and finish switching](docs/features.md#troubleshooting-a-capability-collision) before printing.
 </details>
 
 <details>
 <summary>Why do I see two windows when I press Print?</summary>
 
-OrcaSlicer always opens its own Print dialog first, and no plugin can replace it. U1 Control's print setup opens next, already filled in from what you picked, so you can check the heads and options before anything is sent. To skip it, switch to Expert and turn off **Show print setup before sending**; a different material or a busy U1 is still refused.
+OrcaSlicer opens its Print dialog first. U1 Control's print setup opens next with your choices filled in. To skip the second window, switch to Expert and turn off **Show print setup before sending**. A material mismatch still blocks the print. While the U1 is busy, **Send** through the print host can store the file for later, but a second print cannot start.
 </details>
 
 <details>
@@ -224,6 +238,12 @@ To pin an exact filament preset for a tag, use **Change** on the toolhead card; 
 <summary>Apply to project filaments picks the right presets but not the colours. How do I get both?</summary>
 
 OrcaSlicer 2.5 doesn't let plugins set filament colours, so **Apply to project filaments** changes the presets only and says so. Set the colours by hand, or, optionally, let OrcaSlicer's own sync do both: make u1control the U1's printer agent ([steps](docs/features.md#printer-agent)), then press the **sync** button next to the project's filaments in the sidebar (or **Sync filaments** in the Device tab). Each slot gets the toolhead's colour and the preset of what it holds: the Spooler (or your own standalone) preset of the spool linked to the toolhead, Snapmaker's own preset for a Snapmaker spool, or else the Generic one. [Details](docs/features.md#filament-colours-in-the-project).
+</details>
+
+<details>
+<summary>Does it work with OrcaSlicer's Add Mixed Filament?</summary>
+
+Yes, for the physical filaments. A mixed colour is a virtual slot after the physical ones: the G-code only prints with the filaments it is made of, so print setup lists those (with the grams OrcaSlicer reports for each, purge included) and never the mix itself. **Apply to project filaments** sets only the physical slots and leaves the mixed ones as they are; if the U1 has more toolheads than the project has physical slots, it asks you to add slots. A G-code that does select a mixed filament as a tool is refused, so slice it again.
 </details>
 
 <details>

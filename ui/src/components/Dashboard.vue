@@ -3,7 +3,7 @@
 // the status block, then what you work on (toolheads, controls) beside what you watch (camera, printer screen).
 // The spool stock is its own tab (StockView).
 import { computed, markRaw, ref, watch } from 'vue';
-import Button from 'primevue/button';
+import Button from '@orca-plugins/ui-foundation/src/ui/Button.vue';
 import { OuiBanner, OuiDashboard, OuiEmpty, OuiHint, OuiIcon, OuiPageHeader, OuiPanel, validateLayout, replaceRetired, type OuiDashboardLabels, type OuiWidget } from '@orca-plugins/ui-foundation/src/components';
 import { ace, camera, check, files, fan, grid, hand, play, printer, refresh, settings, terminal, thermometer, toolhead, trash, zap } from '@orca-plugins/ui-foundation/src/icons';
 import JobCard from './JobCard.vue';
@@ -19,7 +19,7 @@ import AceCard from './AceCard.vue';
 import UsageCard from './UsageCard.vue';
 import SpoolerHint from './SpoolerHint.vue';
 import FoundPrinters from './FoundPrinters.vue';
-import { s, openSettings, run, hello, controlsOff, printerName, fwText, stale, syncProject, lease, cloudOffline, cloudElsewhere, cloudAccount } from '../app/store';
+import { s, openSettings, cloudSetup, run, hello, controlsOff, printerName, fwText, stale, syncProject, lease, cloudOffline, cloudElsewhere, cloudAccount } from '../app/store';
 import { deviceTab } from '../core/host';
 import { exceptionParts, reprintParts } from '../core/logic';
 import { config } from '../app/settings';
@@ -103,6 +103,7 @@ const interrupted = computed(() => {
 });
 /** A printer that never answered has nothing to show: one panel says so, in place of a dashboard of empty cards. */
 const unreachable = computed(() => s.phase === 'unreachable' && !s.status);
+const recoverCloud = computed(() => cloudOffline.value || cloudAccount.value || config.value?.settings.snapmaker_cloud === true);
 async function powerResume() {
   if (!await ask({ title: t('act.powerResume'), text: t('confirm.powerResume.text'), yes: t('confirm.powerResume.yes'), no: t('common.goBack') })) return;
   await run({ key: 'power', label: t('act.powerResume'), cmd: 'power_loss', args: { action: 'resume' }, okText: t('ok.powerResume'), timeoutMs: 60000 });
@@ -121,7 +122,7 @@ async function powerDiscard() {
     </template>
     <template #actions>
       <OuiHint id="sync-help" end :label="t('heads.syncAbout')" :text="t('heads.syncHelp')" />
-      <Button severity="secondary" :label="t('heads.sync')" :loading="s.syncing" :disabled="!!controlsOff || s.syncing || deviceTab" :title="deviceTab ? t('devicetab.tabOnly') : undefined" data-focus-key="sync" data-test="sync" :aria-describedby="controlsOff ? 'heads-why' : 'sync-help'" @click="syncProject">
+      <Button class="u1-sync" severity="secondary" :label="t('heads.sync')" :loading="s.syncing" :disabled="!!controlsOff || s.syncing || deviceTab" :title="deviceTab ? t('devicetab.tabOnly') : undefined" data-focus-key="sync" data-test="sync" :aria-describedby="controlsOff ? 'heads-why' : 'sync-help'" @click="syncProject">
         <template #icon><OuiIcon :icon="check" :size="14" /></template></Button>
     </template>
   </OuiPageHeader>
@@ -144,14 +145,14 @@ async function powerDiscard() {
   <!-- No printer chosen yet: one thing to do, and nothing else on the page. -->
   <template v-if="s.phase === 'noTarget'">
     <OuiPanel :id="s.tab === 'dash' ? 'heads-why' : undefined" class="u1-first" flush role="status" :data-test="s.tab === 'dash' ? 'target-banner' : undefined">
-      <OuiEmpty :image="firstRunArt" :title="t('target.none.title')" :text="t('target.none.body')">
+      <OuiEmpty :image="firstRunArt" :title="cloudSetup ? t('cloud.title') : t('target.none.title')" :text="cloudSetup ? s.error : t('target.none.body')">
         <template #actions>
-          <Button :label="t('common.openSettings')" @click="openSettings('connection')"><template #icon><OuiIcon :icon="settings" :size="14" /></template></Button>
+          <Button :label="t('common.openSettings')" @click="openSettings(cloudSetup ? 'cloud' : 'connection')"><template #icon><OuiIcon :icon="settings" :size="14" /></template></Button>
           <Button severity="secondary" :label="t('common.retry')" @click="hello()"><template #icon><OuiIcon :icon="refresh" :size="14" /></template></Button>
         </template>
       </OuiEmpty>
       <!-- Zero config: the U1s on the network, offered; one picked is saved and used (Settings > Printers). -->
-      <FoundPrinters v-if="!deviceTab" class="u1-first-found" auto />
+      <FoundPrinters v-if="!deviceTab && !cloudSetup" class="u1-first-found" auto />
     </OuiPanel>
     <SpoolerHint />
   </template>
@@ -169,14 +170,15 @@ async function powerDiscard() {
         <Button :label="t('common.openSettings')" @click="openSettings('cloud')"><template #icon><OuiIcon :icon="settings" :size="14" /></template></Button>
       </template>
     </OuiEmpty>
-    <OuiEmpty v-else state="offline" :title="t('target.offline.title')" :text="t('target.offline.body', { printer: printerName, error: s.error })">
+    <OuiEmpty v-else state="offline" :title="recoverCloud ? t('cloud.title') : t('target.offline.title')"
+      :text="recoverCloud ? s.error : t('target.offline.body', { printer: printerName, error: s.error })">
       <template #actions>
         <Button :label="t('common.retry')" @click="hello()"><template #icon><OuiIcon :icon="refresh" :size="14" /></template></Button>
-        <Button severity="secondary" :label="t('common.openSettings')" @click="openSettings('connection')"><template #icon><OuiIcon :icon="settings" :size="14" /></template></Button>
+        <Button severity="secondary" :label="t('common.openSettings')" @click="openSettings(recoverCloud ? 'cloud' : 'connection')"><template #icon><OuiIcon :icon="settings" :size="14" /></template></Button>
       </template>
     </OuiEmpty>
     <!-- A new DHCP address: a saved U1 found elsewhere is followed by itself; one OrcaSlicer must allow first is offered. -->
-    <FoundPrinters v-if="!deviceTab" class="u1-first-found" moved auto />
+    <FoundPrinters v-if="!deviceTab && !recoverCloud" class="u1-first-found" moved auto />
   </OuiPanel>
   <template v-else>
     <SpoolerHint />

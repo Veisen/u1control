@@ -12,6 +12,7 @@ Binding toolhead -> spool:
 
 import http.client
 import json
+import math
 import re
 import urllib.error
 import urllib.parse
@@ -131,16 +132,57 @@ class Spoolman:
     def use_weight(self, spool_id, grams):
         return self.call("PUT", "/v1/spool/%d/use" % int(spool_id), body={"use_weight": round(float(grams), 2)})
 
-    def save_pa(self, spool_id, key, value):
+    def save_pa(self, spool_id, key, value, *, before_write=None):
         """Merge {key: value} into the spool's PA_FIELD, creating the text field first when Spoolman lacks it
-        (a PATCH with an unknown extra key is refused). Returns the spool's new matrix."""
-        fields = self.call("GET", "/v1/field/spool") or []
-        if PA_FIELD not in {str(f.get("key")) for f in fields if isinstance(f, dict)}:
+        (a PATCH with an unknown extra key is refused). before_write may raise before each mutation.
+        Returns the spool's new matrix."""
+        if isinstance(spool_id, str) and spool_id.isdecimal():
+            spool_id = int(spool_id)
+        if type(spool_id) is not int or spool_id <= 0 or not _pa_entry(key, value):
+            raise SpoolmanError(tr("invalid inputs for %s") % PA_FIELD)
+
+        fields = self.call("GET", "/v1/field/spool")
+        if not isinstance(fields, list) or any(
+                not isinstance(f, dict) or not isinstance(f.get("key"), str) or not f["key"].strip() for f in fields):
+            raise SpoolmanError(tr("unreadable (%s)") % "/v1/field/spool")
+        # Accept a legacy key-only entry, but never duplicate or incompatible definitions.
+        pa_types = [f.get("field_type", "text") for f in fields if f["key"] == PA_FIELD]
+        if pa_types and pa_types != ["text"]:
+            raise SpoolmanError(tr("unreadable (%s)") % PA_FIELD)
+
+        path = "/v1/spool/%d" % spool_id
+
+        def read_extra():
+            spool = self.call("GET", path)
+            if (not isinstance(spool, dict) or type(spool.get("id")) is not int or spool["id"] != spool_id
+                    or spool.get("archived") or not isinstance(spool.get("extra"), dict)):
+                raise SpoolmanError(tr("unreadable (%s)") % path)
+            return spool["extra"].copy()
+
+        extra = read_extra()
+        creating = not pa_types
+        if creating:
+            if PA_FIELD in extra:
+                raise SpoolmanError(tr("unreadable (%s)") % PA_FIELD)
+            if before_write is not None:
+                before_write()
             self.call("POST", "/v1/field/spool/" + PA_FIELD, body={"name": "Pressure Advance Matrix", "field_type": "text"})
-        spool = self.call("GET", "/v1/spool/%d" % int(spool_id)) or {}
-        matrix = {**pa_matrix(spool), key: round(float(value), 6)}
-        extra = {**(spool.get("extra") or {}), PA_FIELD: json.dumps(json.dumps(matrix))}   # Spoolman replaces all extras
-        self.call("PATCH", "/v1/spool/%d" % int(spool_id), body={"extra": extra})
+            # Stop if cancelled during POST. The check before PATCH also covers the new read.
+            if before_write is not None:
+                before_write()
+            # PATCH can replace all extras. Re-read edits made during registration, including deletions.
+            extra = read_extra()
+
+        # Never write back a filtered matrix or overwrite a value just saved for this nozzle.
+        current = _pa_object(extra.get(PA_FIELD, {}), for_edit=True)
+        if (current is None or not all(_pa_entry(k, v) for k, v in current.items())
+                or (creating and key in current)):
+            raise SpoolmanError(tr("unreadable (%s)") % PA_FIELD)
+        matrix = {**current, key: round(float(value), 6)}
+        extra[PA_FIELD] = json.dumps(json.dumps(matrix))
+        if before_write is not None:
+            before_write()
+        self.call("PATCH", path, body={"extra": extra})
         return matrix
 
 
@@ -165,27 +207,76 @@ def preset_link(obj):
     return value.strip() if isinstance(value, str) else ""   # null, true, numbers, lists, objects: no name
 
 
+def _pa_object(raw, *, for_edit=False):
+    """Decode a bare object, JSON or a Spoolman JSON-encoded text field. None means unreadable."""
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):   # json.loads would silently keep only the last value
+            raise ValueError
+        return obj
+
+    try:
+        for _ in range(2):
+            if isinstance(raw, str):
+                raw = json.loads(raw, object_pairs_hook=unique if for_edit else None)
+    except (ValueError, RecursionError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _pa_entry(key, value):
+    try:
+        return isinstance(key, str) and bool(key.strip()) and type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:   # an integer too large for a float
+        return False
+
+
 def pa_matrix(spool):
-    """The spool's PA_FIELD as {key: float}. Spoolman keeps a text extra JSON-encoded, so the value is usually a JSON
-    string holding the JSON object; a bare object is taken too. Anything unreadable is {}."""
-    raw = ((spool or {}).get("extra") or {}).get(PA_FIELD)
-    for _ in range(2):
-        if isinstance(raw, str):
-            try:
-                raw = json.loads(raw)
-            except ValueError:
-                return {}
-    out = {}
-    for k, v in (raw.items() if isinstance(raw, dict) else ()):
-        if isinstance(v, (int, float)) and not isinstance(v, bool):
-            out[str(k)] = float(v)
-    return out
+    """The readable entries for display as {key: float}, even if the whole matrix cannot be saved."""
+    extra = spool.get("extra") if isinstance(spool, dict) else None
+    raw = _pa_object(extra.get(PA_FIELD)) if isinstance(extra, dict) else None
+    return {k: float(v) for k, v in (raw or {}).items() if _pa_entry(k, v)}
 
 
 def _vendor_name(vendor):
     """Spoolman's vendor object's name; a vendor given as plain text is its name."""
     name = vendor.get("name") if isinstance(vendor, dict) else vendor
     return name.strip() if isinstance(name, str) else ""
+
+
+def valid_spool_id(sid):
+    """Only positive JSON integers identify spools. True and 1.0 compare equal to 1 in Python."""
+    return type(sid) is int and sid > 0
+
+
+def unique_active_spools(spools, *, strict=False):
+    """Map ID to the sole active row, in input order. Works on raw Spoolman rows and saved views."""
+    unique, duplicates = {}, set()
+    for spool in spools:
+        if not isinstance(spool, dict) or spool.get("archived") or not valid_spool_id(spool.get("id")):
+            continue
+        sid = spool["id"]
+        if sid in unique:
+            if strict:
+                raise SpoolmanError(tr("unreadable (%s)") % "/v1/spool")
+            del unique[sid]
+            duplicates.add(sid)
+        elif sid not in duplicates:
+            unique[sid] = spool
+    return unique
+
+
+def inventory(spools, printer_name, others=()):
+    """The same views and location links for the page and the independent printer agent."""
+    rows = [s for s in spools if isinstance(s, dict) and not s.get("archived") and valid_spool_id(s.get("id"))]
+    by_id = unique_active_spools(rows)
+    ambiguous = {s["id"] for s in rows if s["id"] not in by_id}
+    if ambiguous:
+        # Rank before filtering. An unresolved winner must not promote a tied or weaker spare.
+        rows.sort(key=lambda s: s["id"] in by_id)
+    located = bindings_from_locations(rows, printer_name, others)
+    bindings = {head: sid for head, sid in located.items() if sid in by_id}
+    return [spool_view(s) for s in by_id.values()], bindings, ambiguous
 
 
 def spool_view(spool):
@@ -248,7 +339,7 @@ def _location_key(text):
 def relabel(client, old, new):
     """A renamed printer keeps its links: spools at "<old> T<n>" move to "<new> T<n>". Returns how many moved."""
     moved = 0
-    for sp in client.spools():
+    for sp in unique_active_spools(client.spools(), strict=True).values():
         m = re.fullmatch(r"(.*\S)\s+[tT](\d+)", " ".join(str(sp.get("location") or "").split()))
         if m and _location_key(m.group(1)) == _location_key(old):
             client.set_location(sp["id"], "%s T%s" % (new, m.group(2)))

@@ -124,7 +124,6 @@ class CloudUploadTests(unittest.TestCase):
 
     def cloud(self, statuses):
         link = FakeCloudPrinter(statuses)
-        link.account = FakeAccount({})
         return cloudlink.Cloud(link, "42"), link
 
     def test_cancelled_before_the_fetch_asks_the_u1_for_nothing(self):
@@ -252,25 +251,28 @@ class BridgeTests(PluginCase):
         self.addCleanup(self.fake.close)
         fakes.install_orca(storage=storage.name)
         self.ns = fakes.load_wheel(self.artifact)
+        self.addCleanup(fakes.unload_page, self, self.ns)
         self.ns["log"] = lambda *a: None
         self.ns["U1Control"]().register_capabilities()
-        self.addCleanup(self.ns["stop_bridge"])
         self.path = os.path.join(storage.name, "job.gcode")
         with open(self.path, "w", newline="") as f:
             f.write(SAMPLE)
         self.ns["get_store"](None).update(CLOUD)
         self.client = self.ns["Moonraker"](self.fake.host, "", timeout=10)
         self.client.hostname, self.client.remote = "Shop", True
-        self.client.link = types.SimpleNamespace(sn=SN)
+        self.client.device_id = "42"
+        self.client.link = types.SimpleNamespace(sn=SN, since=12, identity=("global", "user@example.invalid", 12))
 
     def routed(self, sn):
+        link = types.SimpleNamespace(sn=sn, since=12, identity=self.client.link.identity)
+        target = self.ns["cloud_route"](types.SimpleNamespace(link=link, device_id="42"))
         with open(self.path, "a", newline="") as f:
             f.write("\n" + self.ns["agent"].SETUP_DONE + "\n"   # as print setup leaves it (U1-026)
-                    + self.ns["bridge"].route_line(snapcloud.HOST + "/" + sn, self.ns["bridge_key"](), self.ns["CLOUD_ROUTE"])
+                    + self.ns["bridge"].route_line(target, self.ns["bridge_key"](), self.ns["CLOUD_ROUTE"])
                     + "\n")
 
     def upload(self):
-        with mock.patch.dict(self.ns, {"cloud_client": lambda cfg: self.client}):
+        with mock.patch("u1control.cloud_client", lambda cfg: self.client):
             return self.ns["_bridge_upload"](self.path, "part.gcode", 1, True, cancelled=lambda: False)
 
     def test_a_print_set_up_for_another_cloud_printer_is_refused(self):

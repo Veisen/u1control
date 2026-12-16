@@ -2,6 +2,36 @@
 
 ## [Unreleased]
 
+### Changed
+- The page now uses shared UI (`@orca-plugins/ui-foundation`) 6.0.0, built on Tailwind CSS 4 and Reka UI in place
+  of PrimeVue. OrcaSlicer's web view must be **Chrome 111, Safari 16.4 or newer**.
+
+### Fixed
+- Use Snapmaker Cloud with Snapmaker Orca closed. The separate read-only view now needs an explicit opt-in.
+  Choose your U1 once after upgrading to bind it to your account and region. The plugin blocks stale uploads
+  and stops a cloud print setup that would send to a LAN preset. It checks storage addresses before transfer.
+- Cloud transfers and print commands keep the printer and sign-in you selected. If another window
+  changes the connection, choose the printer again. After signing in again, repeat print setup for queued jobs.
+- Set & Send 1.0.12 and U1 Control register two identical names (#266). Under Settings > Printing,
+  you can hand both to the other plugin. Save and restart all windows before activating it.
+- A pending automatic setup change now checks the selected process and setup choice before writing.
+- Switching printers stops a batch before the next file move or deletion. Print and Print again ask
+  you to review a changed toolhead map before proceeding. Replaced files and time-lapses get fresh previews.
+- Files protects a printing or paused job and its parent folders from deletion, moves and renames.
+  You can still download the active file and manage other files.
+- Switching printers clears pending spool reads, link changes and preset suggestions. A late response
+  can no longer undo a newer choice or leave the new printer waiting.
+- Printer search keeps a typed API key only for the same visible connection prompt. Screen readers
+  identify each action by printer and address. Edits made while saving settings stay in the form.
+
+### Added
+- Confirmed stock-firmware filament deductions provide local receipts to compatible Spooler versions
+  for Statistics without a second weight change ([#270](https://github.com/bloodf/u1control/issues/270)).
+
+### Documentation
+- Clarified when print setup opens and [how to check for a capability collision](docs/features.md#troubleshooting-a-capability-collision)
+  without changing saved process presets ([#266](https://github.com/bloodf/u1control/issues/266)).
+
 ## [0.40.0] - 2026-12-14
 
 **Please test**

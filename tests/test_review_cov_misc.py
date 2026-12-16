@@ -45,6 +45,11 @@ def tmpdir(test):
 # ---------------------------------------------------------------------- usage
 
 class UsageStoreTests(unittest.TestCase):
+    def store(self, path):
+        store = usage.LedgerStore(path)
+        self.addCleanup(store.close)
+        return store
+
     def test_printer_ident_keeps_an_unparseable_address_as_typed(self):
         self.assertEqual(usage.printer_ident("  ftp://box  "), "ftp://box")
         self.assertEqual(usage.printer_ident(None), "")
@@ -53,7 +58,7 @@ class UsageStoreTests(unittest.TestCase):
         path = os.path.join(tmpdir(self), "ledger.json")
         with open(path, "w") as f:
             json.dump({"version": 99, "jobs": []}, f)
-        jobs, unconfirmed, notice, acked = usage.LedgerStore(path).load()
+        jobs, unconfirmed, notice, acked = self.store(path).load()
         self.assertEqual((jobs, unconfirmed, acked), ([], [], []))
         self.assertIn("unknown format", notice)
         self.assertFalse(os.path.exists(path))
@@ -64,21 +69,21 @@ class UsageStoreTests(unittest.TestCase):
         with open(path, "w") as f:
             f.write("{not json")
         with mock.patch.object(usage.os, "replace", side_effect=PermissionError("locked")):
-            _, _, notice, _ = usage.LedgerStore(path).load()
+            _, _, notice, _ = self.store(path).load()
         self.assertIn("could not be moved aside", notice)
         self.assertIn("locked", notice)
         self.assertTrue(os.path.exists(path))
 
     def test_failed_save_removes_its_temp_file_and_raises(self):
         folder = tmpdir(self)
-        store = usage.LedgerStore(os.path.join(folder, "ledger.json"))
+        store = self.store(os.path.join(folder, "ledger.json"))
         with mock.patch.object(usage.os, "replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 store.save([], [])
         self.assertEqual(os.listdir(folder), ["ledger.json.lock"])   # only the lock between windows
 
     def test_failed_save_whose_temp_file_cannot_be_removed_still_raises_the_write_error(self):
-        store = usage.LedgerStore(os.path.join(tmpdir(self), "ledger.json"))
+        store = self.store(os.path.join(tmpdir(self), "ledger.json"))
         with mock.patch.object(usage.os, "replace", side_effect=OSError("disk full")), \
                 mock.patch.object(usage.os, "remove", side_effect=OSError("busy")):
             with self.assertRaisesRegex(OSError, "disk full"):
@@ -265,6 +270,10 @@ class FilesClient:
         self.calls.append(("directory", path))
         return self.listing.get(path, {})
 
+    def query(self, objects):
+        self.calls.append(("query", objects))
+        return {"print_stats": {"state": "standby"}}
+
     def metadata(self, rel):
         return self.meta
 
@@ -293,6 +302,22 @@ class FilesHost(files.FilesMixin):
 
 
 class FilesTests(unittest.TestCase):
+    def test_file_and_folder_paths_keep_the_listed_trailing_space(self):
+        client = FilesClient({"gcodes": {"files": [{"filename": "a.gcode"}, {"filename": "a.gcode "}],
+                                         "dirs": [{"dirname": "sub"}, {"dirname": "sub "}]}})
+        host = FilesHost(client)
+        listing = host.cmd_files()
+        host.cmd_delete("gcodes/" + listing["files"][1]["name"])
+        host.cmd_delete("gcodes/" + listing["dirs"][1]["name"], is_dir=True)
+        self.assertEqual([c for c in client.calls if c[0] in ("rm", "rmdir")],
+                         [("rm", "gcodes/a.gcode "), ("rmdir", "gcodes/sub ", True)])
+
+    def test_a_directory_entry_cannot_supply_another_path(self):
+        host = FilesHost(FilesClient({"gcodes": {"dirs": [{"dirname": "sub/other"}, {"dirname": "ok"}],
+                                                 "files": [{"filename": "sub/a.gcode"}, {"filename": "a.gcode"}]}}))
+        self.assertEqual([f["name"] for f in host.cmd_files()["files"]], ["a.gcode"])
+        self.assertEqual(host.cmd_folders(), ["gcodes", "gcodes/ok"])
+
     def test_thumbnail_of_a_file_without_previews_is_none(self):
         host = FilesHost(FilesClient(meta={"thumbnails": []}))
         self.assertIsNone(host.cmd_thumbnail("gcodes/a.gcode"))
@@ -308,7 +333,7 @@ class FilesTests(unittest.TestCase):
     def test_deleting_a_folder_forces_it(self):
         host = FilesHost(FilesClient())
         host.cmd_delete("gcodes/old", is_dir=True)
-        self.assertEqual(host.client.calls, [("rmdir", "gcodes/old", True)])
+        self.assertEqual(host.client.calls, [("query", {"print_stats": ["state", "filename"]}), ("rmdir", "gcodes/old", True)])
 
     def test_folders_are_only_listed_from_a_root(self):
         with self.assertRaisesRegex(ValueError, "file root"):
@@ -428,6 +453,26 @@ class PeersTests(unittest.TestCase):
         self.assertEqual(peer["state"], "incompatible")
         self.assertIn("2", peer["detail"])
         self.assertEqual(peer["session"], "")
+
+    def test_invalid_stock_versions_do_not_look_active_or_leak_raw_values(self):
+        root = tmpdir(self)
+        link = peers.SpoolerLink(root, clock=lambda: 1000.0)
+        for invalid in (None, True, {"unexpected": "value"}, "1"):
+            for field in ({"version": invalid}, {"provides": {"stock": invalid}}):
+                with self.subTest(field=field):
+                    self.spooler_presence(root, **field)
+                    peer = link.spooler()
+                    self.assertEqual(peer["state"], "incompatible")
+                    self.assertEqual(peer["detail"], "")
+                    self.assertEqual(peer["session"], "")
+        self.spooler_presence(root, provides={})
+        self.assertEqual(link.spooler()["detail"], "")
+        self.spooler_presence(root, version=2)
+        self.assertIn("2", link.spooler()["detail"])
+
+    def test_boolean_cannot_claim_stock_version_one(self):
+        stock = peers.parse_stock({"schema": peers.STOCK_SCHEMA, "version": True}, None)
+        self.assertEqual(stock["code"], "format")
 
     def test_unreadable_stock_list_is_an_error(self):
         root = tmpdir(self)

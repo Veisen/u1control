@@ -7,7 +7,7 @@ export interface Tag { vendor?: string; manufacturer?: string; type?: string; su
 /** A stepper driver (u1.driver_states): temp and state are null while its motor is off. */
 export interface Driver { name: string; temp: number | null; state: 'ok' | 'otpw' | 'ot' | null }
 export interface Status {
-  state: string; message?: string; filename?: string; progress?: number; layer?: number; total_layers?: number;
+  state: string; message?: string; filename?: string; job_id?: string; progress?: number; layer?: number; total_layers?: number;
   print_duration?: number; total_duration?: number; left?: number | null; extruders: Heater[]; bed: Heater; heads: Head[];
   rfid?: (Tag | null)[]; options?: Record<string, boolean>; features?: string[]; purifier?: { fitted?: boolean; mode?: string | number; recirculating?: boolean; exhaust?: number | null; inner?: number | null };
   fan?: number | null; aux_fan?: number | null; chamber?: number | null; drivers?: Driver[];
@@ -44,7 +44,9 @@ export interface Config { settings: Record<string, any>; automations: Automation
   /** Whether the selected U1 process preset runs "U1 print setup"; null when no U1 is selected. */
   pipeline?: { preset: string; on: boolean } | null;
   /** OrcaSlicer can bring the U1 Control tab forward (show_page): Settings offers show_tab_after_print. */
-  can_show_page?: boolean }
+  can_show_page?: boolean;
+  /** Set at registration. Missing if the host cannot read persistent settings at startup. */
+  external_setup_active?: boolean | null }
 /** What the plugin needs and can't install (requirements.py): ok, missing, or unknown (not known yet / can't be read). */
 export interface Requirement { id: 'printer_agents' | 'extended_firmware' | 'spoolman' | 'spooler'; status: 'ok' | 'missing' | 'unknown';
   details: { version?: string; url?: string; via?: string } }

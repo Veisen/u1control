@@ -110,7 +110,11 @@ Quase tudo funciona no firmware original:
 | Ajustes do firmware | não | sim |
 | Retomar após queda de energia | sim | sim |
 
-**Snapmaker Cloud (experimental, desligado por padrão).** Conecte a sua conta Snapmaker em Ajustes > Snapmaker Cloud, com e-mail e senha ou com um código enviado ao seu e-mail, e escolha a sua U1. A aba passa a mostrar e controlar essa U1 pelo Snapmaker Cloud, também fora da sua rede: status, temperaturas, cabeças, pausar, retomar, parar, a parada de emergência, G-code, arquivos e o Imprimir e o Enviar do OrcaSlicer. O Snapmaker Orca não é necessário. A câmera, a tela da impressora e as prévias de arquivos continuam na sua rede. O U1 Control envia a senha à Snapmaker só como o código de mão única que o próprio login da Snapmaker usa e nunca a guarda; o login (tokens) fica na pasta de dados dele, legível só por você. Sem conexão, ele volta à visão somente leitura da U1 selecionada no Snapmaker Orca, enquanto o Snapmaker Orca está aberto e conectado.
+**Snapmaker Cloud (experimental, desligado por padrão).** Mantenha o OrcaSlicer aberto. O Snapmaker Orca pode ficar fechado. Em Configurações > Snapmaker Cloud, entre com e-mail e senha ou com um código enviado por e-mail. Escolha sua U1. Se você já tinha escolhido a impressora numa versão anterior, confirme-a uma vez para associá-la à sua conta e região.
+
+Se outra janela mudar a conexão, escolha a impressora novamente nesta janela. Se entrar na conta de novo, refaça a configuração de impressão antes de enviar um trabalho preparado na sessão anterior.
+
+A aba mostra o estado da impressora, as temperaturas e os cabeçotes e permite gerenciar arquivos e enviar comandos remotamente. Para Imprimir e Enviar, use um perfil de usuário com a ponte de impressão do U1 Control. A transferência usa o armazenamento da Snapmaker e exige uma única URL de envio. A câmera, a tela, as prévias e o download de arquivos exigem rede local. O plugin salva os tokens na pasta de dados e nunca guarda a senha. Quando você sai da conta, pode ativar o acesso somente leitura pelo Snapmaker Orca aberto e conectado.
 
 Os detalhes estão em [docs/features.md](docs/features.md) e todos os ajustes em [docs/settings.md](docs/settings.md) (em inglês).
 
@@ -120,7 +124,7 @@ Os detalhes estão em [docs/features.md](docs/features.md) e todos os ajustes em
 1. No OrcaSlicer, selecione a sua Snapmaker U1. Abra a aba do U1 Control: ela lista as U1s da sua rede; escolha a sua com **Usar** (o OrcaSlicer pode perguntar uma vez se o U1 Control pode acessá-la). Você ainda pode informar o endereço IP (o ícone de Wi-Fi ao lado do nome da impressora). Sem endereço o OrcaSlicer só oferece **Exportar G-code**; no modo Automágico o U1 Control preenche com a U1 que você escolheu, num perfil de impressora que você salvou. O perfil "Snapmaker U1" do próprio OrcaSlicer nunca é alterado: o U1 Control mostra o endereço a digitar (ou salve uma cópia do perfil e selecione-a). Uma U1 que ganha outro endereço depois de reiniciar é seguida pelo número de série.
 2. Abra a aba **U1 Control**, ao lado de Prepare, Preview e Device. O **Painel** mostra a impressão, a mesa e as quatro cabeças. **Ligar câmera** liga a imagem.
 3. No modo Automágico o plugin acrescenta **U1 print setup** ao seu perfil de processo da U1. Salve o perfil para manter. No modo Especialista, acrescente você mesmo em **Process > Others > Slicing Pipeline Plugin**.
-4. Fatie e aperte **Imprimir**. Quando é preciso escolher, a janela **Preparar impressão na U1** abre: confira o **Mapeamento de filamentos** e as opções de impressão e aperte **Aplicar e continuar**.
+4. Fatie e aperte **Imprimir**. Por padrão, a janela **Preparar impressão na U1** abre a cada novo fatiamento enviado. Confira o **Mapeamento de filamentos** e as opções de impressão e aperte **Aplicar e continuar**.
 5. Acompanhe a impressão no **Painel**, onde ficam **Pausar**, **Retomar**, **Cancelar impressão** e **Parada de emergência**. **Arquivos** lista o que está na impressora.
 
 <p align="center">
@@ -130,13 +134,13 @@ Os detalhes estão em [docs/features.md](docs/features.md) e todos os ajustes em
   </picture>
 </p>
 
-Automágico é o modo padrão: tudo o que pode rodar sozinho roda, e a janela só abre na primeira impressão, com uma cabeça vazia, com outro material, com dois filamentos para a mesma cabeça ou sem material exatamente igual. O modo Especialista transforma cada etapa em um ajuste, e as suas escolhas ficam guardadas enquanto o Automágico está ligado.
+O modo **Automágico** escolhe as cabeças e abre a janela de preparo mesmo quando todos os materiais coincidem. Para pular a janela, mude para **Especialista** e desligue **Mostrar o preparo antes de enviar**. Suas escolhas ficam guardadas enquanto o Automágico está ligado. Se o G-code já tiver a marca de preparo do U1 Control, reenviar o arquivo não abre outra janela.
 
 Para usar a janela Imprimir do próprio OrcaSlicer, marque **Use printer agents instead of print hosts** em **Preferências > Developer > Experimental Features**, reinicie o OrcaSlicer e defina **Printer Agent** como `u1control` numa cópia do perfil de impressora da U1. **Ajustes > Sobre > Requisitos** na aba U1 Control mostra se o OrcaSlicer usa o agente. O preparo da impressão do U1 Control abre em seguida, já com os slots escolhidos lá. [Os passos e o que cada caixa faz](docs/features.md#printer-agent).
 
 ## 🔒 Privacidade e segurança
 
-Por padrão, o U1 Control fala só com a sua impressora e, se você configurar, com o seu servidor Spoolman, na sua rede local. Por padrão não envia nada para a internet. Com o Snapmaker Cloud ligado (Configurações > Snapmaker Cloud, experimental) e a sua conta Snapmaker conectada, ele também fala com os servidores de login e de conta da Snapmaker e com a conexão de nuvem da sua U1, e envia os arquivos que você imprime assim para o armazenamento de arquivos da Snapmaker. A senha só vai para a Snapmaker como o código de mão única que o próprio login da Snapmaker usa e nunca é guardada; o login fica na pasta de dados do U1 Control, legível só por você.
+Por padrão, o U1 Control fala só com a sua impressora e, se você configurar, com o seu servidor Spoolman, na sua rede local. Por padrão não envia nada para a internet. Com o Snapmaker Cloud ligado (Configurações > Snapmaker Cloud, experimental) e a sua conta Snapmaker conectada, ele também fala com os servidores de login e de conta da Snapmaker e com a conexão de nuvem da sua U1, e envia os arquivos que você imprime assim para o armazenamento de arquivos da Snapmaker. A senha só vai para a Snapmaker como o código de mão única que o próprio login da Snapmaker usa e nunca é guardada; os tokens ficam na pasta de dados do U1 Control. Somente a opção de leitura pelo Snapmaker Orca acessa o arquivo de bloqueio e o serviço local desse aplicativo, e apenas quando não há uma sessão ativa no plugin.
 
 | Ação | Detalhe |
 |---|---|
@@ -150,6 +154,14 @@ Apagar arquivos, carregar ou descarregar filamento, calibrar, a parada de emerg�
 Todos os testes automáticos rodam contra uma impressora falsa. Veja [o que os testes cobrem](docs/release.md#what-the-tests-cover-and-what-they-do-not) e o [SECURITY.md](SECURITY.md) para relatar uma vulnerabilidade.
 
 ## ❓ Perguntas frequentes
+
+<details>
+<summary>Por que a aba Dispositivo parou de reconectar pelo proxy reverso?</summary>
+
+O OrcaSlicer pode guardar apenas o servidor e a porta, sem o HTTPS e o trecho do endereço que identifica a impressora. Quando você usa HTTPS ou um caminho no proxy, o U1 Control guarda localmente os hashes do dispositivo e da rota. Eles não incluem a chave de API. Se não conseguir confirmar a rota salva, o plugin recusa a conexão para evitar a escolha de outra impressora.
+
+Confira o endereço completo no preset selecionado e no U1 Control, incluindo protocolo, porta e caminho. Se duas impressoras usarem o mesmo proxy e o OrcaSlicer enviar apenas o endereço curto, use um servidor ou uma porta diferente para cada uma. Se a rota mudar em outra janela, reconecte usando o endereço completo antes de enviar um trabalho. Uma seleção salva em uma versão antiga pode ainda não ter esse registro.
+</details>
 
 <details>
 <summary>Preciso do Extended Firmware?</summary>
@@ -166,7 +178,7 @@ Não. Adicione cada U1 em **Ajustes > Impressoras** na aba do U1 Control (**Proc
 <details>
 <summary>Por que aparecem duas janelas quando clico em Imprimir?</summary>
 
-O OrcaSlicer sempre abre a própria janela Imprimir primeiro, e nenhum plugin pode substituí-la. O preparo da impressão do U1 Control abre em seguida, já preenchido com o que você escolheu, para conferir as cabeças e as opções antes de enviar. Para pular, mude para Especialista e desligue **Mostrar o preparo antes de enviar**; um material diferente ou uma U1 ocupada continuam sendo recusados.
+O OrcaSlicer abre primeiro a própria janela Imprimir. O preparo da impressão do U1 Control abre em seguida com as suas escolhas já preenchidas. Para pular a segunda janela, mude para Especialista e desligue **Mostrar o preparo antes de enviar**. Um material diferente ainda impede a impressão. Com a U1 ocupada, **Enviar** pelo host de impressão pode guardar o arquivo para depois, mas outra impressão não pode começar.
 </details>
 
 <details>
@@ -190,7 +202,9 @@ O agente de impressora lê dali o trabalho fatiado: `<temp>/orcaslicer_<id do us
 <details>
 <summary>O OrcaSlicer diz "Capability collision" (ou "Capability conflict") para "U1 print setup". O que houve?</summary>
 
-Duas cópias do U1 Control estão instaladas e o OrcaSlicer roda só uma. Isso acontece depois de instalar de um arquivo e também assinar no Orca Cloud, ou de instalar um segundo download que o navegador salvou como `u1control_any (1).whl`. Fique com uma: na janela **Plugins** do OrcaSlicer, remova a outra cópia e reinicie o OrcaSlicer. **Ajustes > Sobre > Requisitos** na aba U1 Control mostra onde a outra cópia está instalada. Para atualizar uma instalação por arquivo, instale o novo `u1control_any.whl` com o mesmo nome de arquivo, para que ele substitua a cópia antiga.
+Confira se há uma segunda instalação em **Plugins** e em **U1 Control > Ajustes > Sobre > Requisitos**. Isso pode acontecer com uma instalação por arquivo e outra pelo Orca Cloud ou com um segundo download salvo como `u1control_any (1).whl`. Se encontrar duas cópias, mantenha uma, remova a outra em **Plugins** e reinicie o OrcaSlicer. Para atualizar por arquivo, mantenha o nome original.
+
+Se você também usa o **Set & Send**, comece com esse plugin desativado. Em **U1 Control > Ajustes > Impressão**, ative **Usar outro plugin de preparação de impressão**, salve e reinicie todas as janelas do OrcaSlicer. [Confira o perfil de rede local e conclua a troca](docs/features.md#troubleshooting-a-capability-collision) antes de imprimir.
 </details>
 
 <details>

@@ -3,15 +3,15 @@
 // pipeline), before anything is sent. The print at the top, one card per project filament with the toolhead it
 // prints from, the print options, then "Apply & continue". The plugin checks the answer again (warnings, offered
 // options, the exhaust fan); every option the printer's firmware lacks is simply not offered, so not shown.
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import Button from 'primevue/button';
-import Checkbox from 'primevue/checkbox';
-import Dialog from 'primevue/dialog';
-import Popover from 'primevue/popover';
-import Select from 'primevue/select';
-import SelectButton from 'primevue/selectbutton';
-import Slider from 'primevue/slider';
-import ToggleSwitch from 'primevue/toggleswitch';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import Button from '@orca-plugins/ui-foundation/src/ui/Button.vue';
+import Checkbox from '@orca-plugins/ui-foundation/src/ui/Checkbox.vue';
+import Dialog from '@orca-plugins/ui-foundation/src/ui/Dialog.vue';
+import Popover from '@orca-plugins/ui-foundation/src/ui/Popover.vue';
+import Select from '@orca-plugins/ui-foundation/src/ui/Select.vue';
+import SelectButton from '@orca-plugins/ui-foundation/src/ui/SelectButton.vue';
+import Slider from '@orca-plugins/ui-foundation/src/ui/Slider.vue';
+import ToggleSwitch from '@orca-plugins/ui-foundation/src/ui/ToggleSwitch.vue';
 import { OuiBanner, OuiIcon, OuiMenu, OuiPrinterSelect, OuiSpool, OuiStatus, OuiSwatch, OuiThumb, type OuiMenuItem } from '@orca-plugins/ui-foundation/src/components';
 import { chevronDown, more, printer, refresh as refreshIcon, settings as settingsIcon, target, warning, wrench } from '@orca-plugins/ui-foundation/src/icons';
 import * as bridge from '../core/bridge';
@@ -121,7 +121,17 @@ function openPicker(e: Event, f: SetupFilament) {
   opener = e.currentTarget as HTMLElement;
   picker.value?.show(e, opener);
 }
-function onPickerShown() { (document.querySelector('.su-pick [aria-checked="true"]') as HTMLElement | null ?? document.querySelector('.su-pick button') as HTMLElement | null)?.focus(); }
+// Focus the active head once the picker content actually mounts (reka-ui PopoverContent resolves asynchronously on first open).
+let focusedPicker: HTMLElement | null = null;
+function focusPicker(el: unknown) {
+  if (!(el instanceof HTMLElement)) { focusedPicker = null; return; }
+  if (el === focusedPicker) return;
+  focusedPicker = el;
+  void nextTick(() => {
+    if (!el.isConnected) return;
+    (el.querySelector<HTMLElement>('[aria-checked="true"]') ?? el.querySelector<HTMLElement>('button'))?.focus({ preventScroll: true });
+  });
+}
 function pick(h: number) {
   if (!picking.value) return;
   map[String(picking.value.index)] = h;
@@ -189,7 +199,7 @@ const menuItems = (): OuiMenuItem[] => [
 // Escape cancels the print setup only when nothing open took it first: listened in the bubble phase, so a menu or
 // overlay that handles its own Escape (preventDefault) closes alone (U1-015).
 function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('.p-select-overlay, .p-popover, .p-dialog, .p-dialog-mask, .oui-menu')) cancel();
+  if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('[data-oui-overlay], .oui-dialog, .oui-menu')) cancel();
 }
 let timer = 0;
 onMounted(() => {
@@ -331,15 +341,15 @@ onBeforeUnmount(() => { clearInterval(timer); document.removeEventListener('keyd
         <OuiPrinterSelect :model-value="printerIndex" :printers="printers" :disabled="sent" data-test="printer-pick"
                           @update:model-value="pickPrinter(Number($event))" />
         <Button severity="secondary" :label="t('setup.dontSend')" data-test="cancel" :disabled="sent" @click="cancel" />
-        <Button size="large" class="su-apply" :severity="warnings.length ? 'warn' : undefined" :disabled="!canSend" :aria-describedby="sendWhy" data-test="send"
+        <Button class="su-apply" :severity="warnings.length ? 'warn' : undefined" :disabled="!canSend" :aria-describedby="sendWhy" data-test="send"
                 :label="warnings.length ? tn('setup.sendWarn', warnings.length) : t('setup.apply')" @click="send" />
       </div>
     </div>
     <OuiMenu ref="menu" />
   </main>
 
-  <Popover ref="picker" @show="onPickerShown">
-    <div v-if="picking" class="su-pick" role="radiogroup" :aria-label="t('setup.pickHead', { n: picking.index + 1 })">
+  <Popover ref="picker">
+    <div v-if="picking" :key="picking.index" :ref="focusPicker" class="su-pick" role="radiogroup" :aria-label="t('setup.pickHead', { n: picking.index + 1 })">
       <p class="oui-strong">{{ t('setup.pickHead', { n: picking.index + 1 }) }}</p>
       <button v-for="h in heads" :key="h.index" type="button" role="radio" class="su-pick-head" :aria-checked="map[String(picking.index)] === h.index"
               :data-pick="h.index" @click="pick(h.index)">
@@ -431,7 +441,7 @@ onBeforeUnmount(() => { clearInterval(timer); document.removeEventListener('keyd
 .su-empty { font-style: normal; text-decoration: underline dotted; }
 .su-card-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .su-card-id > .oui-strong { display: inline-flex; align-items: center; gap: 4px; }
-.su-value.p-button { gap: 4px; }
+.su-value.oui-btn { gap: 4px; }
 .su-mismatch { display: grid; justify-items: center; gap: 4px; width: 100%; box-sizing: border-box; padding: 6px var(--oui-s2); border-radius: var(--oui-radius); font-size: var(--oui-text-sm);
   background: var(--oui-tone-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oui-tone) 45%, transparent); }
 .su-mismatch-title { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--oui-tone); }
@@ -445,7 +455,7 @@ onBeforeUnmount(() => { clearInterval(timer); document.removeEventListener('keyd
 .su-remember { justify-self: start; font-weight: 600; }
 .su-remember-hint { display: block; font-weight: 400; }
 .su-actions { display: flex; flex-wrap: wrap; gap: var(--oui-s2); justify-content: center; }
-.su-apply.p-button { min-width: 14rem; }
+.su-apply.oui-btn { min-width: 14rem; font-size: 1.125rem; padding: 0.625rem 0.875rem; }
 .su-pick { display: grid; gap: 4px; min-width: 15rem; }
 .su-pick-head { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: var(--oui-s2); padding: 6px 8px; border-radius: var(--oui-radius); cursor: pointer; }
 .su-pick-head:hover, .su-pick-head[aria-checked="true"] { background: var(--oui-primary-soft); }

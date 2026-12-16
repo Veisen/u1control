@@ -18,6 +18,7 @@ import math
 import multiace_preflight
 import queue
 import re
+import secrets
 import threading
 import time
 import traceback
@@ -47,6 +48,7 @@ FRAME_SAME_BEFORE_SLOWING = 2   # unchanged pictures in a row before asking half
 FRAME_ACK_TIMEOUT = 2.0     # fetch the next frame without an ack after this long
 SNAPSHOT_MAX_AGE = 10.0     # s: Save picture keeps only a camera frame this fresh
 URGENT = ("emergency_stop", "pause", "cancel")   # never wait behind the command worker
+FILE_CHANGES = ("delete", "move", "rename", "mkdir", "print_file", "timelapse_delete")
 SWIPE_MAX_POINTS = 24   # a drag is thinned to this many points
 SWIPE_MAX_IN = 5000     # longest path accepted at all
 DEDICATED = URGENT + ("connect", "download", "screen_touch", "screen_swipe", "stock", "usage", "usage_ack", "snapshot", "bed_mesh")  # own short-lived thread
@@ -72,6 +74,100 @@ FOLLOW_RETRY, FOLLOW_RETRY_MAX = 30.0, 300.0   # s: spool follow back-off after 
 SAME_SPOOL = u1.DELTA_E_NEAR / 2   # a loaded head this close to its bound spool still holds it (was 60 of redmean 120)
 MOVE_PATIENCE = 10   # Spoolman location move: tries a loaded head may not say what it holds before it is left out
 FIRMWARE_RETRY = 30.0             # s between firmware checks while the Firmware Config API gave no clear answer
+
+
+CANCEL_CHANGED = "The active print changed or could not be verified. Nothing was cancelled."
+_RUN_TIMES = ("total_duration", "print_duration")
+
+
+def observed_job(previous, status):
+    """Identify a continuous run, not a file. Klipper may start the same path again."""
+    if not isinstance(status, dict) or not u1.is_busy(status.get("state")):
+        return None
+    name = status.get("filename")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    same = previous is not None and previous["filename"] == name
+    current = {"filename": name}
+    for key in _RUN_TIMES:
+        value = status.get(key)
+        if value is not None and (type(value) not in (int, float) or value < 0
+                                  or (isinstance(value, float) and not math.isfinite(value))):
+            return None
+        if same and previous[key] is not None and (value is None or value < previous[key]):
+            same = False
+        current[key] = value
+    current["job_id"] = previous["job_id"] if same else secrets.token_hex(12)
+    return current
+
+
+class PrintRuns:
+    """Share one sequence of observations per connection between Dashboard and Printers."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs = {}
+
+    @staticmethod
+    def _key(connection):
+        host, api_key = connection
+        return settings.printer_key(host), api_key
+
+    def observe(self, connection, view, *, fleet=False):
+        key = self._key(connection)
+        with self._lock:
+            previous = self._jobs.get(key)
+            job = observed_job(previous, view)
+            if job is None:
+                self._jobs.pop(key, None)
+                return ""
+            # Observations apply to both views. A confirmation still belongs to the view that opened it.
+            if previous and previous["job_id"] == job["job_id"]:
+                job["fleet_id"] = previous.get("fleet_id")
+            if fleet and not job.get("fleet_id"):
+                job["fleet_id"] = secrets.token_hex(12)
+            self._jobs[key] = job
+            return job["fleet_id" if fleet else "job_id"]
+
+    def leave_dashboard(self, connection):
+        """Switching tabs or printers does not end the run on a still-listed fleet card."""
+        key = self._key(connection)
+        with self._lock:
+            job = self._jobs.pop(key, None)
+            if job and job.get("fleet_id"):
+                self._jobs[key] = {**job, "job_id": secrets.token_hex(12)}
+
+    def latest(self, connection, consume=None, *, fleet=False):
+        key = self._key(connection)
+        with self._lock:
+            job = self._jobs.get(key)
+            if fleet:
+                if not job or not job.get("fleet_id"):
+                    return None
+                job = {**job, "job_id": job["fleet_id"]}
+            if job and job["job_id"] == consume:
+                del self._jobs[key]
+            return job
+
+
+def cancel_confirmed(client, job, latest):
+    """Recheck the print on the bound connection, without holding a lock across I/O."""
+    if getattr(client, "read_only", False) is True:
+        raise snapcloud.ReadOnly(tr(snapcloud.READ_ONLY))
+    before = latest()
+    if (not before or not isinstance(job, dict) or job.get("job_id") != before["job_id"]
+            or job.get("filename") != before["filename"]):
+        raise PrinterError(tr(CANCEL_CHANGED))
+    try:
+        status = client.query({"print_stats": ["state", "filename", *_RUN_TIMES]})
+    finally:
+        # Consume this confirmation once, even if the read failed. A new poll can authorize a new question.
+        now = latest(consume=before["job_id"])
+    # Either page may have observed a higher counter while query was in flight.
+    checked = observed_job(now, status.get("print_stats") if isinstance(status, dict) else None)
+    if not checked or not now or checked["job_id"] != before["job_id"] or now["job_id"] != before["job_id"]:
+        raise PrinterError(tr(CANCEL_CHANGED))
+    return client.cancel()
 
 
 class Target:
@@ -106,10 +202,14 @@ class Target:
 
 
 def connect(host, api_key=""):
-    """The client for a target. snapcloud.HOST: the U1 through the user's Snapmaker account (cloudlink) when signed in
-    and one is chosen, else Snapmaker Orca's read-only connection. Any other host: the U1's Moonraker."""
+    """Connect to the selected account session, the explicitly enabled helper, or a LAN printer."""
     if printer_ident(host) == printer_ident(snapcloud.HOST):   # a job kept in the ledger has it as http://snapmaker-cloud
-        return cloudlink.current() or snapcloud.Gateway()
+        if api_key == snapcloud.GATEWAY_KEY:
+            return snapcloud.Gateway()
+        client = cloudlink.current()
+        if client is None or (api_key and client.link.target_key != api_key):
+            raise snapcloud.OtherU1(tr(snapcloud.OTHER_U1))
+        return client
     sn = snapcloud.serial_of(host)
     if sn:   # a job of one of the account's U1s: only through the account, and only while that U1 is the chosen one
         cloud = cloudlink.current()
@@ -147,6 +247,7 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         self.on_moved = None   # plugin: on_moved(serial) keeps that a cloud U1's spools moved (cloud_links_moved)
         self._moved = {}   # serial -> None (done in this process) or time.monotonic() of the next try
         self._move_waits = {}   # serial -> tries a head didn't say what it holds (MOVE_PATIENCE, then it is skipped)
+        self.print_runs = PrintRuns()
         self._reset_printer_state()
         self.jobs = queue.Queue()
         self.thumbs = queue.Queue(THUMB_QUEUE)
@@ -177,9 +278,12 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         self.mirror_settled = {}   # unique spool/head already synchronized or deliberately preserved
         self.mirror_wait, self.mirror_retry_at = 0.0, 0.0   # its back-off after a failed Spoolman call
         self.spools, self.bindings, self.written = [], {}, {}
+        self.ambiguous_spools = set()
         self.spools_fresh = False   # a Spoolman read this generation made self.spools; else it is the saved list
         self.links_cached = False   # self.bindings came from the saved list (load_spool_cache), not a Spoolman read
         self.last_heads, self.last_view, self.last_rfid = None, None, None
+        if self.target:
+            self.print_runs.leave_dashboard((self.target.host, self.target.api_key))
         self.job_estimate = (None, None)   # (file name, its slicer estimated_time): read once per file
         self.last_frame_at = 0.0
         self.frame_interval = FRAME_MIN_INTERVAL   # the camera_fps ceiling
@@ -228,8 +332,8 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
             if self.target is None and self.client is None:
                 return
             self.generation += 1
-            self.target, self.client = None, None
             self._reset_printer_state()
+            self.target, self.client = None, None
 
     def touch(self, camera=None, screen=None, stock=None):
         if stock:
@@ -267,9 +371,16 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
             command, args = "emergency_stop", {}   # M112 typed in the console takes the urgent path
         with self.lock:
             current, client, target = self.generation, self.client, self.target
-        if gen is not None and gen != current:
+        # A file action belongs to the printer that listed the path. Between selections there is no default.
+        if (gen is not None or command in FILE_CHANGES or command == "cancel") and (type(gen) is not int or gen != current):
             self.publish({"type": "reply", "id": request_id, "error": tr(STALE)})
             return
+        if command == "cancel" and isinstance(args.get("job"), dict):
+            args = {**args, "job": args["job"].copy()}
+        if command in FILE_CHANGES:
+            args = args.copy()   # keep the selected path, revision and destination while queued
+            if command == "print_file" and isinstance(args.get("extruder_map"), list):
+                args["extruder_map"] = args["extruder_map"].copy()
         job = (request_id, command, args, (current, client, target))
         if command in DEDICATED:   # E-stop, pause, cancel and downloads must not queue behind a slow command
             threading.Thread(target=self._run, args=job, name="u1control-" + str(command), daemon=True).start()
@@ -356,6 +467,13 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
 
     def _client(self):
         return self._ctx()[1]
+
+    def _read_directory(self, path, **options):
+        gen, client, _ = self._ctx()
+        listing = client.directory(path, **options)
+        if not self._current(gen):
+            raise PrinterError(tr(STALE))
+        return gen, listing
 
     def _current(self, gen):
         with self.lock:
@@ -459,6 +577,7 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
                 view["bindings"] = {str(k): v for k, v in self.bindings.items()}
                 view["firmware"] = dict(self.firmware)
                 view["features"] = u1.features(self.gcode_cmds)
+                view["job_id"] = self.print_runs.observe((target.host, target.api_key), view)
                 self.last_view, self.last_state = view, view["state"]
             self._rfid_follow(view, gen)
             if self._current(gen):
@@ -525,6 +644,8 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         with self.lock:
             if gen == self.generation:
                 self.firmware_sure, self.firmware_retry_at = False, 0.0
+                if self.target:
+                    self.print_runs.observe((self.target.host, self.target.api_key), None)
 
     def _rfid_follow(self, view, gen):
         """Publish once when a toolhead reads a different tag than before (not on the first status)."""
@@ -661,7 +782,7 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
                               and not self._spoolman_url(target)):
                 return   # no Spoolman: none set here or in Spooler, and the printer's Moonraker links none
             if kind == "extended" and isinstance(view.get("spool_ids"), list):
-                self.bindings = {t: sid for t, sid in enumerate(view["spool_ids"]) if sid}
+                self.bindings = {t: sid for t, sid in enumerate(view["spool_ids"]) if sm.valid_spool_id(sid)}
                 return  # SpoolLink owns the binding on extended firmware
             if previous is None or not target.spoolman_auto or getattr(self.client, "read_only", False) is True:
                 return   # Snapmaker Cloud: never a head write
@@ -676,6 +797,11 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
             self.cmd_spools()
             for t in changed:
                 with self.lock:
+                    if gen != self.generation:
+                        return
+                    if self.ambiguous_spools:
+                        # A hidden duplicate may be the closest match. Retry after a clean read.
+                        raise sm.SpoolmanError(tr("unreadable (%s)") % "/v1/spool")
                     bound = next((s for s in self.spools if s["id"] == self.bindings.get(t)), None)
                     taken = set(self.bindings.values())
                     spools = list(self.spools)
@@ -748,8 +874,8 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         keys = [sm._location_key(slot) for slot in slots]
         try:
             smc = self._spoolman()
-            listed = {s["id"]: sm._location_key(s.get("location")) for s in smc.spools()
-                      if isinstance(s, dict) and type(s.get("id")) is int}
+            unique_rows = sm.unique_active_spools(smc.spools(), strict=True)
+            listed = {sid: sm._location_key(s.get("location")) for sid, s in unique_rows.items()}
             with self.lock:
                 if gen == self.generation and self.target is target and self.mirrored is None and old is None:
                     self.mirrored = now   # U1-045: the first snapshot's read answered, so it is the baseline now
@@ -812,7 +938,8 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
                      if isinstance(links, dict) and ident not in mine for sid in links.values()}
             smc = self._spoolman()
             waits = self._move_waits.get(sn, 0)
-            moves = sm.cloud_moves([sm.spool_view(x) for x in smc.spools()], heads, old, taken,
+            rows = sm.unique_active_spools(smc.spools(), strict=True)
+            moves = sm.cloud_moves([sm.spool_view(x) for x in rows.values()], heads, old, taken,
                                    patient=waits < MOVE_PATIENCE)
             if moves is None:
                 self._move_waits[sn] = waits + 1
@@ -985,8 +1112,16 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
     def cmd_resume(self):
         return self._client().resume()
 
-    def cmd_cancel(self):
-        return self._client().cancel()
+    def cmd_cancel(self, job=None):
+        gen, client, target = self._ctx()
+
+        def latest(consume=None):
+            with self.lock:
+                if gen == self.generation and client is self.client:
+                    return self.print_runs.latest((target.host, target.api_key), consume)
+                return None
+
+        return cancel_confirmed(client, job, latest)
 
     def cmd_emergency_stop(self):
         return self._client().emergency_stop()
@@ -1152,38 +1287,89 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
                         self.screen_at = 0.0
         return True
 
-    def cmd_print_file(self, path, extruder_map=None):
+    def cmd_print_file(self, path, extruder_map=None, revision=None):
         """Start a file already on the U1. A toolhead map other than the U1's own (map_left_over) starts only when
         the caller confirmed exactly that map (extruder_map: the page showed it in its question, U1-039)."""
         multiace_preflight.refuse_staged_reprint(path)
         path = _safe_path(path, (GCODE_ROOT,))
         if "/" not in path:   # the gcodes folder itself, not a file
             raise ValueError(tr("bad path %r") % path)
+        self._check_file(path, revision)
         view = self._require_idle()
+        live = view.get("extruder_map")
         if u1.map_left_over(view):
             if u1.multiace(view):
                 raise PrinterError(tr(u1.MAP_LEFT_OVER))
-            if extruder_map != list(view["extruder_map"][:4]):
+            if extruder_map != live[:4]:
                 raise PrinterError(tr(u1.MAP_NOT_CONFIRMED) % u1.map_text(view))
+        if extruder_map is not None:
+            # True and False compare equal to 1 and 0 in Python. Neither identifies a toolhead.
+            if (not isinstance(live, list) or len(live) < 4 or live[:4] != extruder_map
+                    or any(type(h) is not int or h not in range(u1.TOOLHEADS) for h in live[:4] + extruder_map)):
+                raise PrinterError(tr("The toolhead map changed or is unavailable. Check it before printing again."))
         return self._client().print_start(path[len(GCODE_ROOT) + 1:])
 
-    def cmd_save_pa(self, head):
-        """Save toolhead `head`'s pressure advance as the printer has it now into its bound spool (Spoolman only,
-        nothing goes to the printer), under the key of the nozzle it has: '<diameter>_<volume type>'."""
+    def cmd_save_pa(self, head, *, expected_spool_id=..., expected_pa=..., expected_nozzle=...):
+        """Save the requested head's current pressure advance to its linked spool, keyed by the fitted nozzle.
+        Confirm the values shown on the card. Older callers supply only the head, so pin its link before the query."""
+        def valid_pa(v):
+            return type(v) in (int, float) and 0 <= v < 2  # the range accepted by u1.stored_pa
+
+        confirmed = any(x is not ... for x in (expected_spool_id, expected_pa, expected_nozzle))
+        if not confirmed and isinstance(head, str) and head.isdecimal():
+            head = int(head)
+        if type(head) is not int:
+            raise ValueError(tr("bad toolhead"))
         head = _head(head)
-        client = self._client()
-        status = client.query({u1.EXTRUDERS[head]: ["pressure_advance", "nozzle_volume_type"], "configfile": ["settings"]})
-        ext_status = status.get(u1.EXTRUDERS[head]) or {}
-        value = u1._pa_value(ext_status.get("pressure_advance"))
-        key = u1.pa_key(u1.nozzle_diameters((status.get("configfile") or {}).get("settings"))[head],
-                        u1.norm_nozzle(ext_status.get("nozzle_volume_type")))
+        if confirmed and (type(expected_spool_id) is not int or expected_spool_id <= 0 or not valid_pa(expected_pa)
+                          or (expected_nozzle is not ... and not isinstance(expected_nozzle, str))):
+            raise ValueError(tr("invalid inputs for %s") % sm.PA_FIELD)
         with self.lock:
-            spool_id = self.bindings.get(head)
-        if spool_id is None:
-            raise ValueError(tr("T%d has no Spoolman spool") % (head + 1))
-        if value is None or key is None:
+            gen, client, _ = self._ctx()
+            if not confirmed:
+                expected_spool_id = self.bindings.get(head)
+            elif expected_nozzle is ... and self.last_view:
+                expected_nozzle = u1._dict(u1._at(self.last_view.get("heads"), head)).get("nozzle", ...)
+        changed = tr("T%d changed. Check the spool, nozzle and pressure advance before saving again.") % (head + 1)
+
+        def check_selection():
+            with self.lock:
+                if gen != self.generation:
+                    raise PrinterError(tr(STALE))
+                bound = self.bindings.get(head)
+                if type(bound) is not int or bound <= 0:
+                    raise ValueError(tr("T%d has no Spoolman spool") % (head + 1))
+                if bound != expected_spool_id or bound in self.ambiguous_spools:
+                    raise PrinterError(changed)
+                if confirmed and self.last_view is not None:  # a status update can arrive during Spoolman's reads
+                    shown = u1._dict(u1._at(self.last_view.get("extruders"), head)).get("pa")
+                    kind = u1._dict(u1._at(self.last_view.get("heads"), head)).get("nozzle", "")
+                    if (not valid_pa(shown) or shown != expected_pa
+                            or (expected_nozzle is not ... and kind != expected_nozzle)):
+                        raise PrinterError(changed)
+                return bound
+
+        spool_id = check_selection()
+        name = u1.EXTRUDERS[head]
+        status = u1._dict(client.query({name: ["pressure_advance", "nozzle_volume_type"], "configfile": ["settings"]}))
+        check_selection()
+        ext_status = u1._dict(status.get(name))
+        raw = ext_status.get("pressure_advance")
+        value = u1._pa_value(raw) if valid_pa(raw) else None  # same rounding as the card
+        nozzle = ext_status.get("nozzle_volume_type")
+        config = u1._dict(status.get("configfile"))
+        diameter = u1._dict(u1._dict(config.get("settings")).get(name)).get("nozzle_diameter")
+        try:
+            diameter = float(diameter) if not isinstance(diameter, bool) else 0
+        except (TypeError, ValueError, OverflowError):
+            diameter = 0
+        if not valid_pa(value) or not 0 < diameter < math.inf or (nozzle is not None and not isinstance(nozzle, str)):
             raise PrinterError(tr("the U1 didn't report T%d's pressure advance or nozzle") % (head + 1))
-        matrix = self._spoolman().save_pa(spool_id, key, value)
+        kind = u1.norm_nozzle(nozzle)
+        if confirmed and (value != expected_pa or (expected_nozzle is not ... and kind != expected_nozzle)):
+            raise PrinterError(changed)
+        key = u1.pa_key(diameter, kind)
+        matrix = self._spoolman().save_pa(spool_id, key, value, before_write=check_selection)
         self._reconcile()   # the page shows the stored value from the spool list
         return {"spool": spool_id, "key": key, "value": value, "pa": matrix}
 
@@ -1233,13 +1419,17 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         the last ones (and raises)."""
         gen, _, target = self._ctx()
         smc = self._spoolman()
-        spools = [sm.spool_view(s) for s in smc.spools()]
+        spools, located, ambiguous = sm.inventory(smc.spools(), target.name, target.others)
         with self.lock:
             if gen != self.generation:
                 raise PrinterError(tr(STALE))
             self.spools, self.spools_fresh, self.links_cached = spools, True, False
-            if self.firmware["kind"] != "extended":
-                self.bindings = sm.bindings_from_locations(spools, target.name, target.others)
+            self.ambiguous_spools = ambiguous
+            if self.firmware["kind"] == "extended":
+                # SpoolLink owns these IDs even while the list cannot resolve them.
+                self.bindings = {h: sid for h, sid in self.bindings.items() if sm.valid_spool_id(sid)}
+            else:
+                self.bindings = located
             bindings = {str(k): v for k, v in self.bindings.items()}
         self.save_spool_cache()
         return {"spools": spools, "bindings": bindings, "via": "moonraker" if smc.via_moonraker else "direct"}
@@ -1251,20 +1441,24 @@ class Service(FilesMixin, usage.UsageMixin, StockMixin):
         with self.lock:
             if self.target is None or printer_ident(self.target.host) != printer_ident(host):
                 return {}
-            by_id = {s["id"]: s for s in self.spools}
+            by_id = sm.unique_active_spools(self.spools)
             return {str(h): {"name": " ".join(x for x in (by_id[sid]["vendor"], by_id[sid]["name"]) if x),
                              "colour": by_id[sid].get("colour"), "colours": by_id[sid].get("colours") or [],
                              "remaining": by_id[sid].get("remaining"), "initial": by_id[sid].get("initial"),
                              "pa": by_id[sid].get("pa") or {}}
-                    for h, sid in self.bindings.items() if sid in by_id}
+                    for h, sid in self.bindings.items() if sm.valid_spool_id(sid) and sid in by_id}
 
     def cmd_bind_spool(self, head, spool_id, force=False):
         """force=True sends FORCE=1 (overrides an official/RFID head); only the page's confirmed manual bind sets it."""
         head = _head(head)
-        spool = self.cached_spool(int(spool_id))
+        if isinstance(spool_id, str) and spool_id.isdecimal():
+            spool_id = int(spool_id)
+        if not sm.valid_spool_id(spool_id):
+            raise ValueError(tr("spool not found"))
+        spool = self.cached_spool(spool_id)
         if spool is None:   # not in the list we hold (new in Spoolman, or no list yet): one read
             self.cmd_spools()
-            spool = self.cached_spool(int(spool_id))
+            spool = self.cached_spool(spool_id)
         with self.lock:
             stock = self.firmware["kind"] != "extended"
         if spool is None:

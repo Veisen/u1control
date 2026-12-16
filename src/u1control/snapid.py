@@ -62,12 +62,16 @@ def password_hash(email, password):
     return hashlib.sha256(("%s$sm-nonce@%s" % (email, password)).encode("utf-8")).hexdigest()
 
 
-def file_sha256(path):
+def file_sha256(path, cancelled=None):
     """base64 sha256 of a file, as S3's x-amz-checksum-sha256 and Snapmaker's upload answer want it."""
+    if cancelled and cancelled():
+        raise UploadCancelled()
     digest = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             digest.update(chunk)
+            if cancelled and cancelled():
+                raise UploadCancelled()
     return base64.b64encode(digest.digest()).decode("ascii")
 
 
@@ -158,6 +162,15 @@ class Account:
     def signed_in(self):
         self._sync()
         return bool(self._data)
+
+    @property
+    def identity(self):
+        """One sign-in across token renewals. Never pair fields from different account snapshots."""
+        self._sync()
+        data, stamp = self._data, self._stamp
+        if not data or not stamp or stamp != self._file_stamp():
+            return None   # another writer, or a file we couldn't read: don't dispatch on cached credentials
+        return _session(data)
 
     @property
     def email(self):
@@ -288,25 +301,32 @@ class Account:
 
     # ---------------------------------------------------------------- account API
 
-    def api(self, method, path, body=None):
+    def api(self, method, path, body=None, *, session=None):
         """`data` of an account API answer, signed in; a token near its end, or refused once, is refreshed first."""
         self._sync()
-        if not self._data:
+        data = self._data
+        if not data or (session is not None and _session(data) != session):
             raise SignedOut(tr(SIGNED_OUT))
-        if self._clock() >= self._data.get("expires_at", 0) - REFRESH_EARLY:
-            self._refresh(self._data.get("access_token"))
+        if self._clock() >= data.get("expires_at", 0) - REFRESH_EARLY:
+            self._refresh(data.get("access_token"))
         for attempt in (1, 2):
             data = self._data   # one snapshot: a sign-out meanwhile never sends this token to another region
             token = data.get("access_token")
-            if not token:
+            if not token or (session is not None and _session(data) != session):
                 raise SignedOut(tr(SIGNED_OUT))
             try:
-                return self._call(data.get("region", "global"), method, path, body, token)
+                answer = self._call(data.get("region", "global"), method, path, body, token)
             except SignedOut:
                 if attempt == 2:
                     self._drop(token)   # not over a new sign-in or another window's refresh meanwhile
                     raise
                 self._refresh(token)
+                continue
+            if session is not None:
+                self._sync()
+                if _session(self._data) != session:
+                    raise SignedOut(tr(SIGNED_OUT))
+            return answer
 
     def _call(self, region, method, path, body=None, token=None):
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
@@ -353,10 +373,10 @@ class Account:
 
     # ---------------------------------------------------------------- devices
 
-    def devices(self):
+    def devices(self, *, session=None):
         """The account's printers: [{"id", "sn", "name", "model", "online"}]."""
         data = self.api("POST", "/user/device/list", {"name": None, "mac": None, "sn": None, "productName": None,
-                                                     "productCode": None, "pageIndex": None, "pageRows": None})
+                                                     "productCode": None, "pageIndex": None, "pageRows": None}, session=session)
         rows = data if isinstance(data, list) else (data or {}).get("list") if isinstance(data, dict) else None
         out = []
         for d in rows or []:
@@ -369,10 +389,10 @@ class Account:
                         "model": model, "online": d.get("online") in (1, True, "1")})
         return out
 
-    def mqtt_cert(self):
+    def mqtt_cert(self, *, session=None):
         """The account's broker login: {"endpoint", "port", "cert", "key", "client_id"} (PEM strings), and "topics":
         {"subscribe": [...], "publish": [...]} when the answer has its own topic map (cloudlink checks each one)."""
-        d = self.api("GET", "/user/device/getMqttCert")
+        d = self.api("GET", "/user/device/getMqttCert", session=session)
         if not isinstance(d, dict):
             raise CloudError(tr(REFUSED) % tr("no broker login"))
         pick = lambda *keys: next((d[k] for k in keys if isinstance(d.get(k), str) and d[k]), "")  # noqa: E731
@@ -388,63 +408,96 @@ class Account:
             cert["topics"] = topics
         return cert
 
-    def upload(self, device_id, local_path, name, cancelled=None, progress=None):
-        """Put a file in the account's cloud storage for a printer -> the URL the printer downloads it from.
-        ponytail: one PUT per file (S3 takes up to 5 GB that way); Snapmaker Orca's 5 MiB parts only add retries."""
-        body = {"fileName": name, "checkSum": file_sha256(local_path), "contentType": "application/octet-stream"}
+    def upload(self, device_id, local_path, name, cancelled=None, progress=None, *, session=None, check=None):
+        """Single PUT. Keep all calls, including retries and cleanup, on the sign-in that started the upload."""
+        if session is None:
+            session = _session(self._data)
+        body = {"fileName": name, "checkSum": file_sha256(local_path, cancelled),
+                "contentType": "application/octet-stream"}
         if device_id:
             body["deviceId"] = device_id
-        target = self.api("POST", "/user/device/upload/create", body)
-        if isinstance(target, dict) and not target.get("url") and (target.get("uploadId") or target.get("uploadParts")):
-            # ponytail: Snapmaker Orca's parts protocol is not known well enough to send; said plainly until checked
-            if target.get("uploadId"):
-                try:
-                    self.api("POST", "/user/device/upload/cancel", {"uploadId": target["uploadId"]})
-                except (CloudError, OSError):
-                    pass
-            raise CloudError(tr(MULTIPART))
-        if not isinstance(target, dict) or not isinstance(target.get("url"), str) or \
-                not target["url"].startswith("https://"):
+        if check:
+            check()
+        target = self.api("POST", "/user/device/upload/create", body, session=session)
+        if not isinstance(target, dict):
             raise CloudError(tr(REFUSED) % tr("no upload address"))
-        size = os.path.getsize(local_path)
+        upload_id = target.get("uploadId")
         try:
+            if cancelled and cancelled():
+                raise UploadCancelled()
+            if check:
+                check()
+            url = target.get("url")
+            if target.get("uploadParts") or (not url and upload_id):
+                raise CloudError(tr(MULTIPART))
+            if not _storage_address(url) or str(target.get("method") or "PUT").upper() != "PUT":
+                raise CloudError(tr(REFUSED) % tr("no upload address"))
             with open(local_path, "rb") as f:
-                req = urllib.request.Request(target["url"], data=_Cancellable(f, cancelled, progress, size), method=str(target.get("method") or "PUT").upper(),
-                                             headers={"Content-Type": "application/octet-stream",
-                                                      "Content-Length": str(size),
+                size = os.fstat(f.fileno()).st_size
+                req = urllib.request.Request(url, data=_Cancellable(f, cancelled, progress, size, check), method="PUT",
+                                             headers={"Content-Type": body["contentType"], "Content-Length": str(size),
                                                       "x-amz-checksum-sha256": body["checkSum"]})
-                if cancelled and cancelled():
-                    raise UploadCancelled()
-                status, _ = self._send(req, UPLOAD_TIMEOUT)
+                try:
+                    status, _ = self._send(req, UPLOAD_TIMEOUT)
+                except Unreachable:
+                    # A storage transport's reason may contain the entire signed URL.
+                    raise Unreachable(tr(NO_ANSWER) % "HTTPS PUT") from None
             if status not in (200, 201, 204):
                 raise CloudError(tr(REFUSED) % ("upload HTTP %d" % status))
             if cancelled and cancelled():
                 raise UploadCancelled()
-            done = self.api("POST", "/user/device/upload/completed", {**body, **({"uploadId": target["uploadId"]}
-                                                                                   if target.get("uploadId") else {})})
+            if check:
+                check()
+            if upload_id:
+                body = {**body, "uploadId": upload_id}
+            done = self.api("POST", "/user/device/upload/completed", body, session=session)
+            url = done.get("url") if isinstance(done, dict) else None
+            path = done.get("filePath") if isinstance(done, dict) else None
+            if not _storage_address(url or path, allow_path=not url):
+                raise CloudError(tr(REFUSED) % tr("no file address"))
+            return url or path
         except BaseException:
-            if target.get("uploadId"):
+            if upload_id:
                 try:
-                    self.api("POST", "/user/device/upload/cancel", {"uploadId": target["uploadId"]})
+                    self.api("POST", "/user/device/upload/cancel", {"uploadId": upload_id}, session=session)
                 except (CloudError, OSError):
                     pass
             raise
-        url = (done or {}).get("url") or (done or {}).get("filePath") if isinstance(done, dict) else None
-        if not isinstance(url, str) or not url:
-            raise CloudError(tr(REFUSED) % tr("no file address"))
-        return url
+
+
+def _session(data):
+    return data.get("region"), data.get("email"), data.get("since")
+
+
+def _storage_address(value, allow_path=False):
+    """Only filePath may be a storage key for the printer to authorize. Absolute addresses require TLS."""
+    if not isinstance(value, str) or not value.strip() or "\\" in value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(value)
+        if allow_path and not parts.scheme and not parts.netloc:
+            return bool(parts.path) and not value.lstrip().startswith("//")
+        return (parts.scheme == "https" and bool(parts.hostname) and parts.username is None
+                and parts.port != 0 and not any(c.isspace() for c in value))
+    except ValueError:
+        return False
 
 
 class _Cancellable:
     """An upload body whose reads stop with UploadCancelled once cancelled() says so: a cancel ends the PUT between
     blocks, not after the whole file. progress(sent, size) after each block."""
 
-    def __init__(self, f, cancelled, progress=None, size=0):
+    def __init__(self, f, cancelled, progress=None, size=0, check=None):
+        self._check, self._next_check = check, 0
         self._f, self._cancelled, self._progress, self._size, self._sent = f, cancelled, progress, size, 0
 
     def read(self, n=-1):
         if self._cancelled and self._cancelled():
             raise UploadCancelled()
+        # Recheck after opening the storage connection, then periodically during long transfers.
+        if self._check and time.monotonic() >= self._next_check:
+            self._check()
+            self._next_check = time.monotonic() + 0.5
         block = self._f.read(n)
         if block and self._progress:
             self._sent += len(block)

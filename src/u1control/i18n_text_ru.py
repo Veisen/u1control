@@ -3,6 +3,13 @@ page; the U1 is "принтер", so it takes masculine forms. Shared terms: п�
 таймлапс. Placeholders keep their order. Machine-assisted; a native speaker's review is welcome."""
 
 RU = {
+    "The active print changed or could not be verified. Nothing was cancelled.": "Текущая печать изменилась или её не удалось проверить. Ничего не отменено.",
+    "T%d changed. Check the spool, nozzle and pressure advance before saving again.": "Данные T%d изменились. Проверьте катушку, сопло и опережение давления перед повторным сохранением.",
+    "The file changed or is unavailable. Refresh Files and select it again.": "Файл изменён или недоступен. Обновите список файлов и выберите его снова.",
+    "U1 Control uploads are off for external print setup. Use a direct LAN preset with printer agents off.": "При внешней настройке печати отправка через U1 Control отключена. Используйте профиль прямого подключения по локальной сети и отключите агенты принтера.",
+    "Could not check the active print. Try again when the U1 reports its status.": "Не удалось проверить текущую печать. Повторите попытку, когда U1 сообщит о своём состоянии.",
+    "The file %s is in use. Wait for the print to finish before changing it or its folders.": "Файл %s используется. Прежде чем менять файл или его папки, дождитесь окончания печати.",
+    "The toolhead map changed or is unavailable. Check it before printing again.": "Карта головок изменилась или недоступна. Проверьте её перед повторной печатью.",
     'the U1 holds the toolhead map %s from an earlier print setup; print again and confirm it, or restart the U1 to clear it': 'U1 хранит карту головок %s от прежней настройки печати; запустите печать снова и подтвердите её или перезапустите U1, чтобы сбросить её',
     '%s is now at %s': '%s: новый адрес %s',
     'U1 print setup already done for this G-code; nothing sent again': 'настройка печати U1 для этого G-code уже выполнена; повторно ничего не отправлено',
@@ -23,6 +30,7 @@ RU = {
     'no G-code for plate %s in %s': 'нет G-code для стола %s в %s',
     'plate %s in %s is too large': 'G-code стола %s в %s слишком большой',
     'this G-code was not sliced for a Snapmaker U1': 'этот G-code не был нарезан для Snapmaker U1',
+    'the G-code selects the mixed (virtual) filament %s, which no U1 toolhead holds; slice it again so OrcaSlicer resolves it to its physical filaments': 'G-code выбирает смешанный (виртуальный) филамент %s, которого нет ни в одной головке U1; нарежьте заново, чтобы OrcaSlicer разложил его на физические филаменты',
     '%s. Pick other slots in the print dialog, or load the filament.': '%s. Выберите другие слоты в окне печати или загрузите филамент.',
     'the U1 is busy (%s); wait for it to finish first': 'U1 занят (%s); сначала дождитесь завершения',
     'the U1 is busy; wait for it to finish first': 'U1 занят; сначала дождитесь завершения',
@@ -250,7 +258,15 @@ RU = {
     "To send to any of your U1s from OrcaSlicer, save a copy of the U1 printer preset and select it: U1 Control leaves OrcaSlicer's own presets as they are": 'Чтобы отправлять из OrcaSlicer на любой из ваших U1, сохраните копию профиля принтера U1 и выберите её: U1 Control не меняет собственные профили OrcaSlicer',
     'the U1 picked in the print setup is no longer in Settings > Printers; send again': 'U1, выбранного в настройках печати, больше нет в разделе «Настройки > Принтеры»; отправьте ещё раз',
     '%s is busy (%s): the file is sent and nothing is started; print it from Files when it is free': 'Принтер %s занят (%s): файл отправлен, но ничего не запущено; запустите печать из «Файлов», когда принтер освободится',
-    '%s did not answer; check that it is on, then send again': 'Принтер %s не ответил; проверьте, что он включён, и отправьте снова',
+    "The U1 print bridge needs plain G-code. Turn off “Use 3MF instead of G-code” in the printer preset and send again.": "Мосту печати U1 нужен обычный G-code. Выключите «Сжатие G-кода перед отправкой» в профиле принтера и отправьте ещё раз.",
+    "U1 chosen for this upload": "Принтер U1, выбранный для этой отправки",
+    "The file was not sent.": "Файл не отправлен.",
+    "The upload was refused. No print start was requested.": "Загрузка файла отклонена. Запрос на запуск печати не отправлялся.",
+    "The file may have arrived. No print start was requested. Check Files on this U1. If in doubt, do not resend the file.": "Возможно, файл уже получен. Запрос на запуск печати не отправлялся. Проверьте раздел «Файлы» на этом U1. Если сомневаетесь, не отправляйте файл повторно.",
+    "The U1 confirmed receipt of the file.": "Принтер U1 подтвердил получение файла.",
+    "File delivery was not confirmed.": "Получение файла не подтверждено.",
+    "%s The start request was refused. Check this U1's status.": "%s Запрос на запуск печати отклонён. Проверьте состояние этого U1.",
+    "%s The print start was not confirmed. Printing may already be in progress. Check this U1's status. If in doubt, do not repeat the request.": "%s Запуск печати не подтверждён. Возможно, печать уже идёт. Проверьте состояние этого U1. Если сомневаетесь, не повторяйте запрос.",
     'Settings not saved: another OrcaSlicer window is saving them. Try again.': 'Настройки не сохранены: другое окно OrcaSlicer сейчас их сохраняет. Повторите попытку.',
     '%s is busy (%s): OrcaSlicer sends the file now. If you chose Print, the printer decides whether it starts it; check Files when it is free': 'Принтер %s занят (%s): OrcaSlicer сейчас отправляет файл. Если вы выбрали «Печать», принтер сам решит, запускать ли печать; проверьте «Файлы», когда он освободится',
     'another OrcaSlicer window keeps it': 'его удерживает другое окно OrcaSlicer',
@@ -376,10 +392,13 @@ RU_CLOUD = {
     "See and control your U1 through your Snapmaker account, also away from your network.":
         "Следите за своим U1 и управляйте им через аккаунт Snapmaker, в том числе вне своей сети.",
     "Use Snapmaker Cloud": "Использовать Snapmaker Cloud",
-    "Camera and touchscreen stay on your network. Not signed in: the U1 selected in Snapmaker Orca, read-only, while "
-    "Snapmaker Orca is open and signed in.":
-        "Камера и сенсорный экран доступны только в вашей сети. Без входа: U1, выбранный в Snapmaker Orca, только для "
-        "чтения, пока Snapmaker Orca открыт и в нём выполнен вход.",
+    "Sign in here and choose your U1. Snapmaker Orca can stay closed. The camera and touchscreen need LAN.":
+        "Войдите здесь и выберите свой U1. Snapmaker Orca можно не открывать. Для камеры и сенсорного экрана нужна локальная сеть.",
+    "Select a user preset with the U1 Control print bridge to print through Snapmaker Cloud.": "Для печати через Snapmaker Cloud выберите пользовательский профиль с мостом печати U1 Control.",
+    "Allow read-only access through Snapmaker Orca":
+        "Разрешить доступ только для чтения через Snapmaker Orca",
+    "Only while signed out here. This option requires Snapmaker Orca to be open and signed in.":
+        "Только когда вы вышли из аккаунта здесь. Для этого откройте Snapmaker Orca и войдите в него.",
     "Snapmaker account": "Аккаунт Snapmaker",
     "U1 Control sends your password to Snapmaker only as a one-way code and never keeps it; it keeps the sign-in on "
     "this computer.":
@@ -405,6 +424,7 @@ RU_CLOUD = {
     'connection lost': 'соединение потеряно',
     'signed in again': 'выполнен повторный вход',
     'timeout': 'время ожидания истекло',
+    "Another file transfer is in progress. Wait for it to finish and try again.": "Уже идёт передача другого файла. Дождитесь её завершения и повторите попытку.",
     "the U1 stopped without saving the file": "U1 остановился, не сохранив файл",
     "no internet connection": "нет подключения к интернету",
     "no answer": "нет ответа",
