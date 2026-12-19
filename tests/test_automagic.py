@@ -45,15 +45,15 @@ class SettingsTests(unittest.TestCase):
         """Live camera rate: 5 fps by default, the same in both modes, only the offered rates are kept."""
         st, d = self.store()
         self.assertEqual(st.effective()["camera_fps"], 5)
-        for bad in (60, 30, 0, True, 15.0, "15", None):
+        for bad in (60, 25, 0, True, 15.0, "15", None):
             self.assertEqual(st.update({"camera_fps": bad})["camera_fps"], 5, bad)
         self.assertEqual(st.update({"camera_fps": 15})["camera_fps"], 15)
         self.assertEqual(st.update({"mode": "expert"})["camera_fps"], 15)
         self.assertEqual(st.update({"camera_fps": 2})["camera_fps"], 2)
         write(os.path.join(d, "settings.json"), json.dumps({"camera_fps": 60}))
         self.assertEqual(settings.Store(os.path.join(d, "settings.json")).effective()["camera_fps"], 5)  # hand-edited
-        write(os.path.join(d, "settings.json"), json.dumps({"camera_fps": 30}))   # offered until 0.22: now the fastest
-        self.assertEqual(settings.Store(os.path.join(d, "settings.json")).effective()["camera_fps"], 15)
+        write(os.path.join(d, "settings.json"), json.dumps({"camera_fps": 30}))
+        self.assertEqual(settings.Store(os.path.join(d, "settings.json")).effective()["camera_fps"], 30)
 
     def test_ui_theme(self):
         """Settings > Appearance: auto by default, only auto/light/dark are kept."""
@@ -115,6 +115,23 @@ class PipelineTests(PluginBase):
         self.assertIsNone(ns["ensure_pipeline"](page._config()))  # guard
         self.assertEqual(len(orca.process_calls), 1)
 
+    def test_one_registration_and_other_sending_step_keeps_its_place(self):
+        """An unrelated, differently named slicing step keeps its original position."""
+        other = "Other preparation"
+        orca, ns, page = self.page({"slicing_pipeline_plugin": [other]})
+        self.addCleanup(page.on_unload)
+        ns["U1Control"]().register_capabilities()
+        self.assertEqual(orca.registered.count(ns["U1PrintSetup"]), 1)
+        name = ns["U1PrintSetup"]().get_name()
+        self.assertEqual(name, "U1 print setup")
+        self.assertEqual(ns["settings"].PIPELINE_NAME, name)
+        ns["ensure_pipeline"](page._config())
+        self.assertEqual(len(orca.process_calls), 1)
+        saved = orca.process_calls[0][1]["slicing_pipeline_plugin"]
+        self.assertEqual(ns["settings"].parse_strings(saved), [other, name])
+        self.assertIsNone(ns["settings"].with_pipeline(saved))
+        self.assertIsNone(ns["settings"].with_pipeline([name, other]))
+
     def test_printer_preset_gets_u1_controls_address_so_print_is_offered(self):
         """OrcaSlicer greys out Print (only Export G-code) while the printer preset has no print_host; the address
         typed in U1 Control's Settings fills it once, unsaved like the pipeline step."""
@@ -136,6 +153,16 @@ class PipelineTests(PluginBase):
         page._settings().update({"host": "192.168.1.5", "mode": "expert", "auto_add_pipeline": False})
         page._auto_pipeline()
         self.assertTrue(wait_for(lambda: any("Wi-Fi icon" in m.get("text", "") for m in page.posted)))
+        self.assertEqual(orca.printer_calls, [])
+
+    def test_expert_mode_says_a_moved_u1s_address_and_writes_nothing(self):   # U1-030
+        orca, ns, page = self.page({"slicing_pipeline_plugin": '"U1 print setup"', "print_host": "10.0.0.5"})
+        page._settings().update({"mode": "expert", "auto_add_pipeline": False})
+        ns["_moved"]["10.0.0.5"] = "10.0.0.9"
+        page._auto_pipeline()
+        self.assertTrue(wait_for(lambda: any("10.0.0.9" in m.get("text", "") and "Wi-Fi icon" in m["text"]
+                                             for m in page.posted if m.get("type") == "notice")))
+        time.sleep(0.2)
         self.assertEqual(orca.printer_calls, [])
 
     def test_config_says_whether_the_preset_runs_print_setup(self):
@@ -312,12 +339,12 @@ class PipelineTests(PluginBase):
         _, ns, page = self.page({"slicing_pipeline_plugin": ""})
         svc = ns["service"]()
         self.addCleanup(svc.close)
-        self.assertAlmostEqual(svc.frame_interval, 0.2)
-        page.on_message({"type": "camera_fps", "value": 15})
-        self.assertAlmostEqual(svc.frame_interval, 1 / 15)
-        self.assertEqual(page._config_message()["settings"]["camera_fps"], 15)
-        page.on_message({"type": "camera_fps", "value": 30})   # not offered: the stored rate stays
-        self.assertAlmostEqual(svc.frame_interval, 1 / 15)
+        self.assertEqual(svc.camera.fps, 5)
+        page.on_message({"type": "camera_fps", "value": 30})
+        self.assertEqual(svc.camera.fps, 30)
+        self.assertEqual(page._config_message()["settings"]["camera_fps"], 30)
+        page.on_message({"type": "camera_fps", "value": 60})   # not offered: the stored rate stays
+        self.assertEqual(svc.camera.fps, 30)
 
 
 class DialogFlowTests(PluginBase):
@@ -326,10 +353,12 @@ class DialogFlowTests(PluginBase):
         self.addCleanup(fake.close)
         fd, path = tempfile.mkstemp(suffix=".gcode")
         os.close(fd)
+        self.addCleanup(os.remove, path)
         write(path, SAMPLE)
         ctx = type("X", (), dict(step="post", gcode_path=path, host="OctoPrint", output_name="p.gcode",
                                  config_value=lambda self, k: {"print_host": fake.host}.get(k, "")))()
         orca, ns = self.load(answer={"map": {}, "prefs": {}, "purifier": "auto"})
+        self.addCleanup(fakes.unload_page, self, ns)
         cap = ns["U1PrintSetup"]()
         self.assertEqual(cap.execute(ctx).status, "success")
         self.assertEqual(len(orca.windows), 1)  # first print

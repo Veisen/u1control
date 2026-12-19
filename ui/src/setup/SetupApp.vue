@@ -3,21 +3,22 @@
 // pipeline), before anything is sent. The print at the top, one card per project filament with the toolhead it
 // prints from, the print options, then "Apply & continue". The plugin checks the answer again (warnings, offered
 // options, the exhaust fan); every option the printer's firmware lacks is simply not offered, so not shown.
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import Button from 'primevue/button';
-import Checkbox from 'primevue/checkbox';
-import Dialog from 'primevue/dialog';
-import Popover from 'primevue/popover';
-import Select from 'primevue/select';
-import SelectButton from 'primevue/selectbutton';
-import Slider from 'primevue/slider';
-import ToggleSwitch from 'primevue/toggleswitch';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import Button from '@orca-plugins/ui-foundation/src/ui/Button.vue';
+import Checkbox from '@orca-plugins/ui-foundation/src/ui/Checkbox.vue';
+import Dialog from '@orca-plugins/ui-foundation/src/ui/Dialog.vue';
+import Popover from '@orca-plugins/ui-foundation/src/ui/Popover.vue';
+import Select from '@orca-plugins/ui-foundation/src/ui/Select.vue';
+import SelectButton from '@orca-plugins/ui-foundation/src/ui/SelectButton.vue';
+import Slider from '@orca-plugins/ui-foundation/src/ui/Slider.vue';
+import ToggleSwitch from '@orca-plugins/ui-foundation/src/ui/ToggleSwitch.vue';
 import { OuiBanner, OuiIcon, OuiMenu, OuiPrinterSelect, OuiSpool, OuiStatus, OuiSwatch, OuiThumb, type OuiMenuItem } from '@orca-plugins/ui-foundation/src/components';
 import { chevronDown, more, printer, refresh as refreshIcon, settings as settingsIcon, target, warning, wrench } from '@orca-plugins/ui-foundation/src/icons';
 import * as bridge from '../core/bridge';
 import { boot } from '../core/boot';
 import { t, tn, tMaybe } from '../core/i18n';
 import { headColours, headFraction, present } from '../core/spool-level';
+import { defaultStartAt, localStamp, scheduleDelay, type StartMode } from '../core/schedule';
 import { colourFar, family, setupWarnings, warningKey, type SetupFilament, type SetupHead } from '../core/logic';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import HeadPicture from './HeadPicture.vue';
@@ -104,9 +105,19 @@ const warnText = (w: (typeof warnings.value)[number]) => (w.kind === 'material'
 // Pressure advance stored on the heads' spools (Spoolman), applied at print start only when ticked.
 const storedPa = ref(!!D.stored_pa);
 const paText = computed(() => switching.value || offline.value ? '' : Object.entries(pa.value).map(([h, v]) => `T${+h + 1} ${v}`).join(', '));
-const canSend = computed(() => !sent.value && !switching.value && !offline.value && (!warnings.value.length || acked.value));
+// ---------------------------------------------------------------- scheduled start: this print only, never remembered
+const startWhen = ref<StartMode>('now');
+const startAt = ref(defaultStartAt(Date.now()));
+const startHours = ref<number | string>(1), startMinutes = ref<number | string>(0);
+const clock = ref(Date.now());   // moved on by every refresh: a chosen time can pass while the window is open
+const startOptions = computed(() => (['now', 'at', 'delay'] as const).map(v => ({ value: v, label: t(`setup.start.${v}`) })));
+// A busy U1 starts nothing and multiACE's files stay as sliced: no wait is offered or sent.
+const scheduling = computed(() => !busy.value && !multiace.value && startWhen.value !== 'now');
+const startDelay = (now: number) => (scheduling.value ? scheduleDelay(startWhen.value, startAt.value, startHours.value, startMinutes.value, now) : 0);
+const startBad = computed(() => startDelay(clock.value) === null);
+const canSend = computed(() => !sent.value && !switching.value && !offline.value && !startBad.value && (!warnings.value.length || acked.value));
 // Busy is said once, by the banner; Apply points at it.
-const why = computed(() => (!sent.value && warnings.value.length && !acked.value ? t('setup.needAck') : ''));
+const why = computed(() => (sent.value ? '' : warnings.value.length && !acked.value ? t('setup.needAck') : startBad.value ? t('setup.start.invalid') : ''));
 // GitHub #244: the top cover and stored PA go into the file, so a send to a busy U1 keeps them; with multiACE the file
 // stays as sliced (the cover goes with the preflight, which a busy U1 refuses), so they are locked there too.
 const lockFile = computed(() => sent.value || (busy.value && multiace.value));
@@ -121,7 +132,17 @@ function openPicker(e: Event, f: SetupFilament) {
   opener = e.currentTarget as HTMLElement;
   picker.value?.show(e, opener);
 }
-function onPickerShown() { (document.querySelector('.su-pick [aria-checked="true"]') as HTMLElement | null ?? document.querySelector('.su-pick button') as HTMLElement | null)?.focus(); }
+// Focus the active head once the picker content actually mounts (reka-ui PopoverContent resolves asynchronously on first open).
+let focusedPicker: HTMLElement | null = null;
+function focusPicker(el: unknown) {
+  if (!(el instanceof HTMLElement)) { focusedPicker = null; return; }
+  if (el === focusedPicker) return;
+  focusedPicker = el;
+  void nextTick(() => {
+    if (!el.isConnected) return;
+    (el.querySelector<HTMLElement>('[aria-checked="true"]') ?? el.querySelector<HTMLElement>('button'))?.focus({ preventScroll: true });
+  });
+}
 function pick(h: number) {
   if (!picking.value) return;
   map[String(picking.value.index)] = h;
@@ -168,15 +189,17 @@ const meta2 = computed(() => [D.job.layers ? tn('setup.layers', Number(D.job.lay
 // ---------------------------------------------------------------- refresh, auto mapping, send
 const editing = ref(false);
 let autoNext = false;
-const refresh = () => bridge.post({ refresh: true });
+const refresh = () => { clock.value = Date.now(); bridge.post({ refresh: true }); };
 function autoMap() { autoNext = true; refresh(); }
 function send() {
-  if (!canSend.value) return;
+  clock.value = Date.now();
+  const delay = startDelay(clock.value);
+  if (!canSend.value || delay === null) return;
   sent.value = true;
   const out: Record<string, Pref> = { ...prefs };
   if (recirculating.value) delete out.exhaust_fan;   // the plugin drops it too (u1.exhaust_blocked)
   bridge.submit({ map: { ...map }, prefs: out, purifier: purifier.value, acknowledged: warnings.value.map(w => w.id), remember: remember.value,
-    stored_pa: !!paText.value && storedPa.value, ...(printers.length ? { printer: printerIndex.value } : {}) });
+    stored_pa: !!paText.value && storedPa.value, ...(delay ? { schedule: { mode: startWhen.value, delay_s: delay } } : {}), ...(printers.length ? { printer: printerIndex.value } : {}) });
 }
 const cancel = () => { if (!sent.value) bridge.submit({ cancelled: true }); };
 const openSettings = () => bridge.post({ open_settings: true });
@@ -186,8 +209,10 @@ const menuItems = (): OuiMenuItem[] => [
   ...(dialogPrefs.value.length ? [{ label: t('setup.prefsButton'), icon: settingsIcon, id: 'prefs', disabled: busy.value || sent.value, run: () => { prefsOpen.value = true; } }] : []),
   { label: t('setup.pluginSettings'), icon: wrench, id: 'plugin-settings', run: openSettings }];
 
+// Escape cancels the print setup only when nothing open took it first: listened in the bubble phase, so a menu or
+// overlay that handles its own Escape (preventDefault) closes alone (U1-015).
 function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape' && !document.querySelector('.p-select-overlay, .p-popover, .p-dialog, .p-dialog-mask')) cancel();
+  if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('[data-oui-overlay], .oui-dialog, .oui-menu')) cancel();
 }
 let timer = 0;
 onMounted(() => {
@@ -214,11 +239,11 @@ onMounted(() => {
     for (const [f, h] of Object.entries(m.map || {})) if (autoNext || !touched.has(f)) map[f] = h as number;
     if (autoNext) { touched.clear(); autoNext = false; }
   });
-  document.addEventListener('keydown', onKey, true);
+  document.addEventListener('keydown', onKey);
   bridge.post({ ready: true });
   timer = window.setInterval(refresh, 3000);
 });
-onBeforeUnmount(() => { clearInterval(timer); document.removeEventListener('keydown', onKey, true); });
+onBeforeUnmount(() => { clearInterval(timer); document.removeEventListener('keydown', onKey); });
 </script>
 
 <template>
@@ -320,6 +345,23 @@ onBeforeUnmount(() => { clearInterval(timer); document.removeEventListener('keyd
     <!-- GitHub #244: these run on the U1 when a print starts; the top cover and stored PA go into the file, so they stay on -->
     <p v-if="busy && !sent && !multiace" class="u1-note" data-test="busy-options">{{ t('setup.busyOptions') }}</p>
 
+    <div v-if="!multiace" class="su-start" data-test="start">
+      <div class="su-start-row">
+        <span id="su-start-l" class="oui-strong">{{ t('setup.start') }}</span>
+        <SelectButton v-model="startWhen" :options="startOptions" option-label="label" option-value="value" :allow-empty="false" size="small"
+                      :disabled="busy || lockFile" aria-labelledby="su-start-l" data-test="start-when" />
+        <input v-if="scheduling && startWhen === 'at'" v-model="startAt" type="datetime-local" class="su-input" :min="localStamp(clock)" :disabled="sent"
+               :aria-label="t('setup.start.at')" :aria-invalid="startBad || undefined" data-test="start-at" />
+        <template v-else-if="scheduling">
+          <label class="su-check"><input v-model="startHours" type="number" min="0" max="72" step="1" class="su-input su-num" :disabled="sent"
+                                        :aria-invalid="startBad || undefined" data-test="start-hours" />{{ t('setup.start.hours') }}</label>
+          <label class="su-check"><input v-model="startMinutes" type="number" min="0" max="59" step="1" class="su-input su-num" :disabled="sent"
+                                        :aria-invalid="startBad || undefined" data-test="start-minutes" />{{ t('setup.start.minutes') }}</label>
+        </template>
+      </div>
+      <p v-if="scheduling" class="u1-note" data-test="start-hint">{{ t('setup.start.hint') }}</p>
+    </div>
+
     <div class="su-send">
       <label class="su-check su-remember" for="su-remember"><Checkbox v-model="remember" input-id="su-remember" binary data-test="remember" aria-describedby="su-remember-hint" />
         <span>{{ t('setup.remember') }} <span id="su-remember-hint" class="oui-meta su-remember-hint">{{ t('setup.rememberHint') }}</span></span></label>
@@ -329,15 +371,15 @@ onBeforeUnmount(() => { clearInterval(timer); document.removeEventListener('keyd
         <OuiPrinterSelect :model-value="printerIndex" :printers="printers" :disabled="sent" data-test="printer-pick"
                           @update:model-value="pickPrinter(Number($event))" />
         <Button severity="secondary" :label="t('setup.dontSend')" data-test="cancel" :disabled="sent" @click="cancel" />
-        <Button size="large" class="su-apply" :severity="warnings.length ? 'warn' : undefined" :disabled="!canSend" :aria-describedby="sendWhy" data-test="send"
+        <Button class="su-apply" :severity="warnings.length ? 'warn' : undefined" :disabled="!canSend" :aria-describedby="sendWhy" data-test="send"
                 :label="warnings.length ? tn('setup.sendWarn', warnings.length) : t('setup.apply')" @click="send" />
       </div>
     </div>
     <OuiMenu ref="menu" />
   </main>
 
-  <Popover ref="picker" @show="onPickerShown">
-    <div v-if="picking" class="su-pick" role="radiogroup" :aria-label="t('setup.pickHead', { n: picking.index + 1 })">
+  <Popover ref="picker">
+    <div v-if="picking" :key="picking.index" :ref="focusPicker" class="su-pick" role="radiogroup" :aria-label="t('setup.pickHead', { n: picking.index + 1 })">
       <p class="oui-strong">{{ t('setup.pickHead', { n: picking.index + 1 }) }}</p>
       <button v-for="h in heads" :key="h.index" type="button" role="radio" class="su-pick-head" :aria-checked="map[String(picking.index)] === h.index"
               :data-pick="h.index" @click="pick(h.index)">
@@ -429,7 +471,7 @@ onBeforeUnmount(() => { clearInterval(timer); document.removeEventListener('keyd
 .su-empty { font-style: normal; text-decoration: underline dotted; }
 .su-card-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .su-card-id > .oui-strong { display: inline-flex; align-items: center; gap: 4px; }
-.su-value.p-button { gap: 4px; }
+.su-value.oui-btn { gap: 4px; }
 .su-mismatch { display: grid; justify-items: center; gap: 4px; width: 100%; box-sizing: border-box; padding: 6px var(--oui-s2); border-radius: var(--oui-radius); font-size: var(--oui-text-sm);
   background: var(--oui-tone-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oui-tone) 45%, transparent); }
 .su-mismatch-title { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--oui-tone); }
@@ -440,10 +482,16 @@ onBeforeUnmount(() => { clearInterval(timer); document.removeEventListener('keyd
 .su-opts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--oui-s2) var(--oui-s4); padding-top: var(--oui-s3); border-top: 1px solid var(--oui-border); }
 .su-check { display: inline-flex; align-items: center; gap: var(--oui-s2); }
 .su-send { display: grid; justify-items: center; gap: var(--oui-s2); }
+.su-start { display: grid; gap: var(--oui-s2); }
+.su-start-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--oui-s2) var(--oui-s3); }
+.su-input { box-sizing: border-box; font: inherit; color: var(--oui-text); background: var(--oui-inset); border: 1px solid var(--oui-border); border-radius: var(--oui-radius); padding: 3px 8px; }
+.su-input:focus-visible { outline: 2px solid var(--oui-primary-mark); outline-offset: 2px; }
+.su-input[aria-invalid="true"] { border-color: var(--oui-danger); }
+.su-num { width: 5rem; }
 .su-remember { justify-self: start; font-weight: 600; }
 .su-remember-hint { display: block; font-weight: 400; }
 .su-actions { display: flex; flex-wrap: wrap; gap: var(--oui-s2); justify-content: center; }
-.su-apply.p-button { min-width: 14rem; }
+.su-apply.oui-btn { min-width: 14rem; font-size: 1.125rem; padding: 0.625rem 0.875rem; }
 .su-pick { display: grid; gap: 4px; min-width: 15rem; }
 .su-pick-head { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: var(--oui-s2); padding: 6px 8px; border-radius: var(--oui-radius); cursor: pointer; }
 .su-pick-head:hover, .su-pick-head[aria-checked="true"] { background: var(--oui-primary-soft); }

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
-import Button from 'primevue/button';
-import InputText from 'primevue/inputtext';
-import Select from 'primevue/select';
+import Button from '@orca-plugins/ui-foundation/src/ui/Button.vue';
+import InputText from '@orca-plugins/ui-foundation/src/ui/InputText.vue';
+import Select from '@orca-plugins/ui-foundation/src/ui/Select.vue';
 import { groupByColour, normHex, OuiHint, OuiIcon, OuiLevel, OuiPresetMatch, OuiSlot, OuiSpool, OuiSpoolPick, OuiStatus, OuiSwatch, type OuiSpoolPickLabels } from '@orca-plugins/ui-foundation/src/components';
 import { chevronDown, download, home as parkIcon, upload, warning } from '@orca-plugins/ui-foundation/src/icons';
 import HeaterControl from './HeaterControl.vue';
@@ -12,7 +12,7 @@ import { presetLabel } from '../core/match';
 import { ask } from '../core/dialog';
 import { t, fmt, tMaybe } from '../core/i18n';
 import { spoolName } from '../core/spool-name';
-import { family } from '../core/logic';
+import { family, typeOptions } from '../core/logic';
 import { AT_INLET, headColours, headFraction, levelTone, present, spoolFraction } from '../core/spool-level';
 import type { Spool, Tag } from '../app/types';
 
@@ -20,7 +20,6 @@ import type { Spool, Tag } from '../app/types';
 // Spoolman spool, the spool chooser, its nozzle heater, and Load / Unload / Park (when picked up) / Edit / Read RFID.
 const props = defineProps<{ index: number }>();
 const i = props.index, n = i + 1;
-const TYPES = ['PLA', 'PLA+', 'PLA-CF', 'PETG', 'PETG-CF', 'PCTG', 'ABS', 'ASA', 'TPU', 'PA', 'PA-CF', 'PC', 'PVA', 'HIPS'];
 
 const head = computed(() => s.status?.heads[i]);
 const tag = computed<Tag | null>(() => s.status?.rfid?.[i] ?? null);
@@ -135,7 +134,7 @@ function closePick() {
 // A press outside the open picker closes it; its dialog of one colour's spools is outside the card but belongs to it.
 function outside(e: Event) {
   const at = e.target as Element | null;
-  if (!at || panel.value?.contains(at) || trigger.value?.contains(at) || at.closest?.('.p-dialog-mask')) return;
+  if (!at || panel.value?.contains(at) || trigger.value?.contains(at) || at.closest?.('.oui-dialog-mask')) return;
   picking.value = false;
 }
 watch(picking, on => document[on ? 'addEventListener' : 'removeEventListener']('pointerdown', outside, true));
@@ -146,17 +145,22 @@ function onPick(id: number | string | null) {
 }
 async function choose(id: number | null) {
   if (id === bound.value) return;
+  const epoch = s.epoch;
   if (!id) {
     const was = bound.value;
     if (was == null) return;
     if (!await ask({ title: t('act.unbind', { n }), text: t('confirm.unbind.text', { spool: spoolName(s.spools, was, t('usage.spool')), n }), yes: t('confirm.unbind.yes'), no: t('common.goBack') })) return;
-    await relink(i, null, () => run({ key: `bind:${i}`, label: t('act.unbind', { n }), cmd: 'unbind_spool', args: { head: i }, okText: t('ok.unbind', { n }) }));
+    if (epoch !== s.epoch) return;
+    const ok = await relink(i, null, () => run({ key: `bind:${i}`, label: t('act.unbind', { n }), cmd: 'unbind_spool', args: { head: i } }));
+    if (ok) tracker.notify('success', t('ok.unbind', { n }));
     return;
   }
   const force = tagged.value;
   if (!await ask({ title: t('act.bind', { n }), text: force ? t('confirm.bind.force', { n, spool: spoolName(s.spools, id, t('usage.spool')) }) : t('confirm.bind.text', { n, spool: spoolName(s.spools, id, t('usage.spool')) }),
     yes: t('confirm.bind.yes', { n }), no: t('common.goBack'), danger: force })) return;
-  await relink(i, id, () => run({ key: `bind:${i}`, label: t('act.bind', { n }), cmd: 'bind_spool', args: { head: i, spool_id: id, force }, okText: t('ok.bind', { n, spool: spoolName(s.spools, id, t('usage.spool')) }), timeoutMs: 60000 }));
+  if (epoch !== s.epoch) return;
+  const ok = await relink(i, id, () => run({ key: `bind:${i}`, label: t('act.bind', { n }), cmd: 'bind_spool', args: { head: i, spool_id: id, force }, timeoutMs: 60000 }));
+  if (ok) tracker.notify('success', t('ok.bind', { n, spool: spoolName(s.spools, id, t('usage.spool')) }));
 }
 // The OrcaSlicer preset Apply to project filaments gives this head, and Change (remembered by the plugin). The card shows
 // only a clean name (presetLabel); scores and reasons stay with the plugin, a doubtful automatic pick gets a warning icon.
@@ -171,8 +175,17 @@ const pick = (name: string | null) => pickPreset(i, realName(name));
 const matchLabels = computed(() => ({ change: t('match.change'), none: t('match.none'), review: t('match.unsure'), auto: t('match.auto'), autoHint: t('match.autoHint') }));
 // Pressure advance the head has now; Save keeps it on the linked spool (Spoolman only, keyed by the nozzle).
 const pa = computed(() => s.status?.extruders[i]?.pa ?? null);
+const paSelection = computed(() => {
+  const spool = linked.value, value = pa.value;
+  if (!spool || !Number.isSafeInteger(spool.id) || spool.id <= 0) return null;
+  if (value == null || !Number.isFinite(value) || value < 0 || value >= 2) return null;
+  return { head: i, expected_spool_id: spool.id, expected_pa: value, expected_nozzle: head.value?.nozzle ?? '' };
+});
 async function savePa() {
-  const r = await run({ key: `pa:${i}`, label: t('heads.savePaLabel', { n }), cmd: 'save_pa', args: { head: i }, okText: t('ok.savePa', { n }) });
+  const args = paSelection.value;
+  if (!args) return;
+  const r = await run({ key: `pa:${i}`, label: t('heads.savePaLabel', { n }), cmd: 'save_pa',
+    args, okText: t('ok.savePa', { n }) });
   if (r.ok) void loadSpools(true);
 }
 </script>
@@ -222,14 +235,14 @@ async function savePa() {
     <template v-if="!editing">
       <p v-if="tag || feedNote" class="oui-meta" :data-feed="feedNote ? i : undefined">{{ [tag ? t('heads.tagDetail', { text: tagText }) : '', feedNote].filter(Boolean).join(' · ') }}</p>
       <p v-if="pa != null && has" class="oui-meta oui-row" :data-pa="i">{{ t('heads.pa', { v: pa }) }}<template v-if="head.nozzle"> · {{ t('heads.nozzle', { nozzle: tMaybe(`nozzle.${head.nozzle}`, head.nozzle) }) }}</template>
-        <Button v-if="linked" text size="small" :label="t('heads.savePa')" :aria-label="t('heads.savePaLabel', { n })" :disabled="!!controlsOff || tracker.isBusy(`pa:${i}`)"
+        <Button v-if="linked" text size="small" :label="t('heads.savePa')" :aria-label="t('heads.savePaLabel', { n })" :disabled="!paSelection || !!controlsOff || tracker.isBusy(`pa:${i}`)"
                 :loading="tracker.isBusy(`pa:${i}`)" :data-save-pa="i" @click="savePa" /></p>
     </template>
     <form v-else :id="`hc-form-${i}`" class="hc-form" @submit.prevent="saveEdit">
       <p class="oui-strong hc-form-title">{{ t('edit.title', { n }) }}<OuiHint v-if="tagged" :label="t('heads.tag')" :text="t('edit.rfidNote')" /></p>
       <div class="hc-grid">
         <label :for="`e${i}-v`">{{ t('edit.vendor') }}</label><InputText :id="`e${i}-v`" v-model="form.vendor" size="small" />
-        <label :id="`e${i}-tl`">{{ t('edit.type') }}</label><Select v-model="form.type" :options="TYPES" :aria-labelledby="`e${i}-tl`" size="small" />
+        <label :id="`e${i}-tl`">{{ t('edit.type') }}</label><Select v-model="form.type" :options="typeOptions(head?.type)" :aria-labelledby="`e${i}-tl`" size="small" />
         <label :for="`e${i}-s`">{{ t('edit.subtype') }}</label><InputText :id="`e${i}-s`" v-model="form.sub" size="small" />
         <span :id="`e${i}-cl`" class="hc-label">{{ t('edit.colour') }}</span>
         <div class="hc-colours" role="group" :aria-labelledby="`e${i}-cl`">
@@ -278,8 +291,8 @@ async function savePa() {
 /* Load, Unload, Edit and Read tag stay on one line: the text buttons are tight, and a narrow card (two a row in half the
    dashboard) drops the Load / Unload icons before it would wrap. */
 .oui-slot.hc { container: hc / inline-size; }
-.oui-slot.hc .oui-slot-actions .p-button-text { padding-inline: 6px; }
-@container hc (max-width: 290px) { .oui-slot-actions .p-button:not(.p-button-text) .oui-icon { display: none; } }
+.oui-slot.hc .oui-slot-actions .oui-btn-text { padding-inline: 6px; }
+@container hc (max-width: 290px) { .oui-slot-actions .oui-btn:not(.oui-btn-text) .oui-icon { display: none; } }
 .hc-tag { margin-inline-start: var(--oui-s2); }
 .hc-match { display: grid; gap: 2px; padding-top: 6px; border-top: 1px solid var(--oui-border); }
 .hc-match .oui-match-name { font-size: var(--oui-text-sm); }

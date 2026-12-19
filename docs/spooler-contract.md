@@ -1,23 +1,40 @@
 # Spooler contract
 
-[Spooler](https://github.com/bloodf/spooler) (0.10.0 or newer) and u1control can run side by side.
+[Spooler](https://github.com/bloodf/spooler) (0.10.0 or newer; the plugin mesh and the stock list need a recent one) and u1control can run side by side.
 Spooler is optional. This is what each side does so the two never fight. The stock list in U1 Control's
-Stock tab uses Spooler's presence and stock-list API, which first shipped in Spooler 0.21.0; the joint tests of
-u1control 0.4.0 run against the Spooler release `v0.21.0`. With an older Spooler the two still share profiles and
-bindings, but the Stock tab shows no Spooler stock.
+Spools tab uses Spooler's presence and stock-list API, which first shipped in Spooler 0.21.0; the joint tests run against the Spooler release pinned in `.github/workflows/ci.yml` (`SPOOLER_REF`). With an older Spooler the two still share profiles and
+bindings, but the Spools tab shows no Spooler stock.
 
 ## Which spool is in which toolhead
 
 1. **Extended Firmware:** the printer's `print_task_config.filament_spool_id[n]`. u1control sets it
    with `SET_SPOOL_ID`; Spooler reads it first.
    With **Mirror loaded spools to Spoolman location** on (`spoolman_mirror_location`, off by default),
-   u1control also copies each head's id to that spool's Spoolman location, `"<printer name> T<n>"`, whenever
-   the ids the printer reports change (a bind here, an RFID scan, the touchscreen). The id still decides; the
-   location is only so Spoolman shows where the spool is. A spool still at `"<printer name> T<n>"` loses it
-   when another spool is on head n, or when it was the spool mirrored there and the head lost it. An empty
-   head keeps a location someone else wrote (Spooler's Assign), and other locations (another printer's, a
-   shelf) are never changed. A failed Spoolman call is logged and tried again later; it never affects the
-   printer's link.
+   the first complete snapshot synchronizes uniquely loaded spool ids to `"<printer name> T<n>"`.
+   Later snapshots mirror only confirmed head transitions, not unchanged heads, so a manual location edit on
+   an unchanged head stays put even when another head changes. Disabling and re-enabling the option, or
+   connecting to another printer, starts a fresh synchronization; the printer's binding remains authoritative.
+   - Duplicate ids on several heads are ambiguous: they are neither moved nor used to clear those heads.
+   - Missing or incomplete snapshots (fewer than four ids) are not treated as unloads.
+   - A location is cleared only for a unique id seen on the immediately prior complete snapshot that has left
+     every head and whose location still names that exact head. Spools never seen on a head keep their location:
+     a spool Spooler's Assign put on an empty head keeps it even after the printer loads another spool there.
+     Connecting does not infer or clean orphan locations.
+   - Retry lifetime. Every pending write belongs to the latest complete snapshot only; a newer, different
+     snapshot drops all pending writes before working out its own. Pending writes are keyed by spool and come
+     from the four heads, so there are never more than four assignments and four clears, however long Spoolman
+     is down.
+     - **Assignment** (spool to `T<n>`): queued only after a successful Spoolman read captured the spool's
+       location at that moment. A failed write is retried after back-off while the snapshot is unchanged and the
+       spool's location still equals that captured value. A transition seen while Spoolman is unreachable, or
+       during back-off, has no captured location and is dropped, not replayed later.
+     - **Clear** (location of a spool that left): queued as soon as the snapshot shows the spool left, even during
+       back-off, because its condition needs no earlier read: at retry time the location must still be exactly
+       that head's. If a newer snapshot arrives first, the clear is abandoned and the stale location stays rather
+       than guessing ownership later.
+
+   These checks are best effort, not an atomic Spoolman compare-and-set. A failed Spoolman call is logged once
+   and never affects the printer's link.
 2. **Stock firmware:** the spool's Spoolman location, `"<printer name> T<n>"` with n = 1–4, for
    example `Snapmaker U1 T1`. u1control writes it, and Spooler reads it. The printer name always ends
    in "U1". Spooler accepts its own printer label, the printer model, or any name ending in "U1".
@@ -60,7 +77,7 @@ bindings, but the Stock tab shows no Spooler stock.
 - **Right away.** Each presence file carries `"links"`: the time (unix ms) that plugin last linked or
   unlinked a spool, 0 before the first. u1control moves its own on every bind and unbind (the
   automatic one included) and rewrites its presence at once; it reads Spooler's with the stock list
-  (every 5 s while the Dashboard or the Stock tab shows) and re-reads Spoolman when it moved. Spooler reads u1control's
+  (every 5 s while the Dashboard or the Spools tab shows) and re-reads Spoolman when it moved. Spooler reads u1control's
   on its 5 s beat and refreshes its open page. A plugin without `"links"` is followed by the timed
   re-read only.
 
@@ -120,7 +137,7 @@ slots would fight. A marker of another shape counts as inactive.
 ## Filament use
 
 Only u1control records U1 filament use in Spoolman, per toolhead. Spooler never records use for
-Moonraker printers. On the Extended Firmware, SpoolLink and Moonraker record use and u1control records
+a Snapmaker U1 (for another Moonraker printer it books the use itself when nothing else does). On the Extended Firmware, SpoolLink and Moonraker record use and u1control records
 nothing; the same when the printer's own Moonraker Spoolman link is on.
 
 What u1control books, and when:
@@ -154,12 +171,33 @@ What u1control books, and when:
   a local note only: it sends nothing to Spoolman and is not a confirmation from Spoolman. There is no
   "book it now" action, because u1control can't prove the earlier call wasn't applied.
 
+### Confirmed weights in Spooler Statistics
+
+For stock firmware, the ledger owner writes `<OrcaSlicer data folder>/u1control/prints.json` after a
+successful Spoolman response. This local file lets Spooler show the print when its own monitor missed
+the job or could not read its file. Spooler never sends a weight change for a receipt. Earlier Spooler
+versions ignore the file and continue using their own observations.
+
+The file has schema `u1control-prints`, version 1 and a `prints` list of up to 200 records. Each
+record has a stable job `id`, `started_at` and `finished_at` in Unix seconds, a normalized file name
+without its folders, a printer label and `slots` of zero-based head, spool ID and confirmed grams.
+A later successful head updates the same print. Cancelled, unseen and unconfirmed use contributes
+no rows. The private ledger preserves the receipts across restarts, including a failed local copy.
+
+`server` is the SHA-256 hex digest of the normalized Spoolman origin. `job_key` hashes the normalized
+printer address, a zero byte and the normalized printer file path as UTF-8. A port or folder change
+identifies a different job. The digests help match records without copying addresses and paths into
+the shared file. They are identifiers and provide no authentication. Each print of a file has its
+own ID, even when its job key repeats.
+
 ## Detecting Spooler
 
-Installed is not running. OrcaSlicer's plugin API has no call that lists loaded plugins or passes
-messages between them, and no way to hide a tab (checked against OrcaSlicer's `PythonPluginBridge.cpp`,
+Installed is not running. OrcaSlicer's plugin API has no call that lists loaded plugins, and no way to hide a tab (checked against OrcaSlicer's `PythonPluginBridge.cpp`,
 `host/PluginHost.cpp`, `host/PluginPages.cpp` and its Pages and Registry docs). Its data folder is
-shared and writable by every plugin, so the two plugins use presence files there.
+shared and writable by every plugin, so the two plugins use presence files there. Both plugins also join the
+plugin mesh (`mesh.py`, copied from the shared ui-foundation package), a small in-process registry in which
+each running plugin lists itself and can leave the other short requests (open a window, refresh, start the
+setup guide). The presence files stay as the fallback and are still how the stock list is requested.
 
 - **Installed** (for the one-time suggestion only): the local preset bundle `spooler` exists, a filament
   preset comes from it, or `<OrcaSlicer data folder>/spooler/spooler_settings.json` exists.
@@ -187,17 +225,29 @@ printer, or `[]` while its address is unknown). It changes only when those do.
 `host` is the address as configured (scheme and port as typed; compare without scheme, case and trailing `/`).
 A spool at `"<name> T<n>"` sits on toolhead n of the printer at `host`.
 
+Comparing addresses (Spooler 0.43+, spooler #215): two addresses are the same printer when their host names match
+and, if both give a port, their ports match too; when either has no port, the host name alone decides. A plugin that
+lists several printers on one host must publish each `locations` / mesh `printers` host with its port. U1 Control
+publishes the address as typed, so two U1s saved on one host with different ports carry their ports; one U1 per
+host, the usual case, needs none.
+
 `session` is new on every load, so a reloaded plugin is a different run. Any other `schema`, `version`
 or `provides.stock` counts as incompatible and is said so in the tab. The Spoolman address is written
 without user name or password.
 
 ## Stock from Spooler in the U1 Control tab
 
-While Spooler runs in this OrcaSlicer, the **Stock** tab of U1 Control lists Spooler's stock: the four
+While Spooler runs in this OrcaSlicer, the **Spools** tab of U1 Control lists Spooler's stock: the four
 toolheads to choose from on the left, and on the right search, material filter, "same material as T1",
 remaining grams (low stock from Spooler's setting, "use first" from Spooler), and a button per spool to
 link it to the chosen toolhead. Without Spooler the tab says so in one line and lists nothing.
 
+- On the plugin mesh (both plugins in one OrcaSlicer process, Spooler 0.39.17+), U1 Control reads the stock from
+  Spooler's `spool_source` capability (`{"v": 1, "source", "origin", "gen", "count", "ts", "low_stock_grams",
+  "rows": [<the stock.json rows>], "error"}`), refreshed on every Spoolman read Spooler makes; Refresh sends Spooler
+  the mesh's `refresh` request. A Spooler found on the mesh runs in this window, whichever window writes the
+  presence files. U1 Control publishes `slot_links: {"v": 1, "links": <unix ms>}` so Spooler sees its link changes at
+  once. The files below stay for a Spooler that is not on the mesh.
 - U1 Control's presence says when its tab shows that list or the Dashboard (`"wants": {"stock_until": <unix s>,
   "stock_request": <n>}`). Only then does Spooler write `<OrcaSlicer data folder>/spooler/stock.json`,
   from its own Spoolman reads and at most every 30 s (or when Refresh raises `stock_request`). Spooler
@@ -235,3 +285,10 @@ checks every point above, discovery included (both load orders, unload, reload, 
 list, one booking per toolhead). `tests/test_unified.py` covers presence, the stock list and the print
 ledger across restarts on their own. It needs a Spooler checkout: set `SPOOLER_SRC`, or keep `spooler` next to
 this repository.
+
+## Shared preset matches (`matches.json`)
+
+U1 Control, Spooler and Kobra Control share one file, `matches.json` in the OrcaSlicer data folder, with the
+filament preset you confirmed for a spool, tag or filament. A write takes a lock file next to it. U1 Control reads and writes it through the shared `filmatch.py`.
+For a U1 on Snapmaker Cloud the Spoolman location prefix is `Snapmaker <serial number> U1` (so `Snapmaker <serial number> U1 T1`), not
+the printer name setting, so two cloud U1s never share locations.

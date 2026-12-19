@@ -13,7 +13,7 @@ GitHub": `on: release: types: [published]`, `id-token: write`, audience `orcaclo
 - The tag is `vX.Y.Z` (numeric) and equals `version` in `pyproject.toml`; `scripts/build.py --release-tag` checks it again.
 - Node 24 and Chrome are provisioned (same setup as `ci.yml`); `ui/` is rebuilt with `npm ci --ignore-scripts &&
   npm run build` and the run fails if `src/u1control/ui/app.html` or `ui/build.json` differ from the commit.
-- The whole suite runs with `WORKERS=1` against Spooler **`v0.39.0`** (checked out into `spooler/`, passed as
+- The whole suite runs with `WORKERS=1` against Spooler **`v0.44.0`** (checked out into `spooler/`, passed as
   `SPOOLER_SRC`). The joint tests need the presence/stock-list API (Spooler v0.21.0 and later) and load either
   layout (`plugin/spooler/` as a package since v0.32.2, `spooler_any.py` before). The pinned release must
   exist as a tag in `bloodf/spooler` before a release here; raising the Spooler version means changing the `ref`
@@ -26,21 +26,29 @@ GitHub": `on: release: types: [published]`, `id-token: write`, audience `orcaclo
 
 ## Prerequisites (outside the repository)
 
-1. Spooler `v0.39.0` is published (tag in `bloodf/spooler`).
+1. Spooler `v0.44.0` is published (tag in `bloodf/spooler`).
 2. On Orca Cloud the u1control plugin is connected to this repository under Edit plugin > GitHub publishing (one
    repository publishes to exactly one plugin). A 401 from the publish step means this is missing.
-3. The version is higher than the one the hub lists (0.3.1 when last checked).
-4. GitHub Actions is enabled and the release is not a draft.
+3. The version is higher than the one the hub lists (check the hub page).
+4. GitHub Actions is enabled and the release is not a draft (a pre-release is fine: it is published).
 
 ## Steps
 
 1. On `main`, the commit to release has `pyproject.toml`, `ui/package.json` and `ui/package-lock.json` at the new
    version and a dated changelog section. Run the local gates below and note the commit hash.
 2. Tag exactly that commit and push the tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`.
-3. Publish the release, which starts the workflow:
-   `python3 scripts/release_notes.py X.Y.Z --limit 0 | gh release create vX.Y.Z --verify-tag --title "U1 Control X.Y.Z" --notes-file -`
+3. Publish the release as a **pre-release**, which starts the workflow without making it "latest" yet:
+   `python3 scripts/release_notes.py X.Y.Z --limit 0 | gh release create vX.Y.Z --verify-tag --prerelease --title "U1 Control X.Y.Z" --notes-file -`
+   The workflow's last step makes it the latest release once the wheel is attached and Orca Cloud took it, so
+   `releases/latest` never points at a release without `u1control_any.whl`.
 4. Wait for the "Publish to Orca Cloud" run to finish (a queued run is not a publication). Re-running a run that
-   already published is safe; fix the cause and re-run if a step failed.
+   already published is safe: after a 201 the run attaches `orcacloud-published.txt` to the release, and a re-run
+   that finds it sends nothing to Orca Cloud again. Fix the cause and re-run if a step failed.
+
+## Before each release
+
+- If the release touches paths, file locks, sockets or permissions, run the manual CI workflow (`ci.yml`, all three
+  operating systems) on the release commit and put the run's address in the release PR (Fable review U1-024).
 
 ## Verify afterwards
 
@@ -74,7 +82,7 @@ Every image is a PNG under Orca Cloud's 2 MB limit; the largest is about 1.2 MB.
 Dashboard in its default layout. The GitHub social preview is set under the repository's Settings > Social preview.
 `assets/marketing/asset-manifest.json` lists each file with its source, size, bytes and hash, and
 `python3 scripts/render_images.py` makes them again, in English (see [CONTRIBUTING.md](../CONTRIBUTING.md#assets)).
-The Portuguese gallery, hero and README images that README.pt-BR.md shows are no longer re-rendered.
+The Portuguese gallery, hero and README images that README.pt-BR.md shows are no longer re-rendered: the manifest marks them `frozen`, with the bytes and hash of the committed files.
 
 ## Local gates
 
@@ -84,9 +92,9 @@ GitHub CI workflow is manual only; run it by hand for a Linux, Windows and macOS
 platform-specific code. The steps it runs:
 
 ```bash
-(cd ui && npm ci --ignore-scripts && npm run build)    # must leave src/u1control/ui/app.html and ui/build.json unchanged
-git diff --exit-code -- src/u1control/ui/app.html ui/build.json
-export WORKERS=1 SPOOLER_SRC=/path/to/spooler          # a checkout at the v0.39.0 tag (v0.21.0 or later works)
+(cd ui && npm ci --ignore-scripts && npm run build)    # must leave every committed file unchanged
+git diff --exit-code                                   # page, build.json, vendored foundation modules, images
+export WORKERS=1 SPOOLER_SRC=/path/to/spooler          # a checkout at the v0.44.0 tag (v0.21.0 or later works)
 python3 scripts/build.py --release-tag vX.Y.Z          # dist/u1control_any.whl, dist/SHA256SUMS
 python3 -m unittest discover -s tests                  # needs node on PATH and Chrome (or CHROME=...)
 ```

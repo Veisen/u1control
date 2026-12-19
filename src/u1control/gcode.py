@@ -14,6 +14,7 @@ import threading
 
 import locks
 import u1
+from i18n import tr
 
 MARK = "; u1control:"
 SETTING_RE = re.compile(r"^;\s*([A-Za-z0-9_\[\]() ]+?)\s*=\s*(.*?)\s*$")
@@ -27,6 +28,10 @@ MESH_RE = re.compile(r"^\s*BED_MESH_CALIBRATE\b(.*)$", re.I)
 PROBING_RE = re.compile(r"^\s*(G28\b[^;]*\bZ|G28\s*(;.*)?$|DETECT_BED_PLATE\b|BED_MESH_CALIBRATE\b)", re.I)   # bare G28 homes Z too
 WHOLE_MESH = "BED_MESH_CALIBRATE PROBE_COUNT=11,11"   # Snapmaker Orca's U1 line
 CHAMBER_WAIT = "WAIT_CHAMBER_TEMP TIMEOUT=180"
+MAX_SCHEDULE_S = 72 * 3600
+SCHEDULE_CHUNK_MS = 5000   # short dwells: a cancel is taken between two of them
+SCHEDULE_BEGIN = MARK + " schedule begin"
+SCHEDULE_END = MARK + " schedule end"
 
 
 def read(path):
@@ -116,14 +121,54 @@ def sliced_diameters(cfg):
     return [u1._at(dia, _extruder(fmap, i)) or uniform for i in range(u1.MAX_FILAMENTS)]
 
 
+HEADER_FILAMENTS_RE = re.compile(r"^;\s*filament:\s*(\d+(?:\s*,\s*\d+)*)\s*$")
+
+
+class VirtualTool(ValueError):
+    """The G-code selects a mixed (virtual) filament: the U1 has no toolhead for it and none is picked for it."""
+
+
+def mixed_slots(cfg):
+    """{0-based filament index} OrcaSlicer flags in filament_is_mixed ('0,0,0,0,1,1'): the virtual slots of a mixed
+    colour, resolved at slicing into physical filaments. Empty without the key; a missing flag is physical."""
+    flags = split_list(cfg.get("filament_is_mixed"), numeric=True)
+    return {i for i, flag in enumerate(flags) if flag.lower() in ("1", "true")}
+
+
+def header_filaments(lines):
+    """[0-based filament index] of '; filament: 1,3,4' (1-based), the physical filaments to load that OrcaSlicer writes in
+    the header; [] without it."""
+    for line in lines[:8000]:
+        if line[:1] == ";":
+            m = HEADER_FILAMENTS_RE.match(line)
+            if m:
+                return [int(n) - 1 for n in m.group(1).split(",") if int(n) >= 1]
+            if line.startswith("; HEADER_BLOCK_END"):
+                break
+    return []
+
+
 def filaments(lines, cfg):
-    """[{index, type, colour, softening, weight, name, nozzle}] for the filaments the print uses."""
+    """[{index, type, colour, softening, weight, name, nozzle}] for the filaments the print uses. A mixed colour's
+    virtual slots are never among them (they come after the physical ones and the file prints their physical
+    components); a T command that selects one raises VirtualTool: no head is picked for it. Without T commands the
+    header's '; filament:' list, else the first physical filaments, stand in. The weight is by the filament's own
+    index, never by position in the used list."""
     types = split_list(cfg.get("filament_type"))
     colours = split_list(cfg.get("filament_colour"))
     soft = split_list(cfg.get("temperature_vitrification"), numeric=True)
     weights = split_list(cfg.get("filament used [g]") or cfg.get("filament_used_g"), numeric=True)
     names = split_list(cfg.get("filament_settings_id"))
-    used = used_tools(lines) or list(range(min(len(types), u1.TOOLHEADS) or 1))
+    virtual = mixed_slots(cfg)
+    used = used_tools(lines)
+    if virtual.intersection(used):
+        raise VirtualTool(tr("the G-code selects the mixed (virtual) filament %s, which no U1 toolhead holds; slice it "
+                             "again so OrcaSlicer resolves it to its physical filaments")
+                          % ", ".join(str(t + 1) for t in used if t in virtual))
+    if not used:
+        header = header_filaments(lines) if virtual else []
+        used = header if header and not virtual.intersection(header) else \
+            [i for i in range(len(types)) if i not in virtual][:u1.TOOLHEADS] or ([] if virtual else [0])
     nozzles = sliced_nozzles(cfg)
     out = []
     for i in used:
@@ -362,18 +407,141 @@ def recolour_metadata(lines, mapping, heads):
     return out
 
 
-def stored_pressure_advance(lines, values):
+PA_TAG = "  " + MARK + " spool pressure advance"   # ends the start block's lines and, with "(was V)", a moved default
+PA_NUM = r"\d+(?:\.\d+)?(?:e[+-]?\d+)?"            # C++'s setprecision(4): 0.02, 0.0305, 1e-05
+PA_ORCA = "; Override pressure advance value"
+PA_DEFAULT_RE = re.compile(rf"SET_PRESSURE_ADVANCE ADVANCE=({PA_NUM}){PA_ORCA}")   # no EXTRUDER=: the active one
+PA_MOVED_RE = re.compile(rf"SET_PRESSURE_ADVANCE ADVANCE={PA_NUM}{PA_ORCA}{PA_TAG} \(was ({PA_NUM})\)")
+PA_USER_RE = re.compile(rf"SET_PRESSURE_ADVANCE\s[^\\;]*?\bADVANCE=({PA_NUM})", re.IGNORECASE)
+PA_HEATED_RE = re.compile(r"M109 S\d+(?:\.\d+)? T(\d+) ; set nozzle temperature and wait for it to be reached")   # GCodeWriter
+PA_OBJECT_RE = re.compile(r"; printing object .* id:\d+ copy \d+")
+
+
+def _without_pa_edits(lines):
+    """The lines as the slicer wrote them: the start block gone, each moved default back (from the number its tag
+    keeps: the line is rebuilt from a fixed template, never from the comment's text)."""
+    if any(l.endswith(PA_TAG) for l in lines):   # an earlier run's lines go first: the result depends on the choice only
+        lines = [l for l in lines if not l.endswith(PA_TAG)]
+    out = lines
+    for i, l in enumerate(lines):
+        m = l.startswith("SET_PRESSURE_ADVANCE ADVANCE=") and PA_MOVED_RE.fullmatch(l)
+        if m:
+            out = out if out is not lines else list(lines)
+            out[i] = f"SET_PRESSURE_ADVANCE ADVANCE={m.group(1)}{PA_ORCA}"
+    return out
+
+
+def _generated_pa_defaults(lines, at, cfg):
+    """[(index, tool, value)] the bare override lines after line `at` with positive proof that OrcaSlicer wrote them as the
+    fixed per-filament default. The same command (value and comment) is also written by adaptive PA, the PA tower and by hand,
+    so the text alone proves nothing. Each line needs all of:
+    - the slicer's own placement (observed in 2.5.4 exports): the line right after the writer's `M109 S.. Tn ; set nozzle
+      temperature and wait for it to be reached` for the active tool n (a tool change), or a blank line before it and
+      the `; printing object .. id:.. copy ..` label right after it (the object's start on a layer);
+    - the config: PA on for that tool, adaptive_pressure_advance present and 0 for it, and this very value as its
+      pressure_advance (the "adaptive PA absent" and "PA unknown" cases stay);
+    - the tool prints this one value in the whole file (a calibration varies it, even where a point equals the default);
+    - outside a `; CUSTOM_GCODE` / `; MANUAL_TOOL_CHANGE` section (until the next layer or non-custom `;TYPE:`), and no
+      user G-code in the metadata carries a PA command of that value.
+    Limit: a hand-written line with the very same text in the very same place (typed right after that M109 comment, or
+    between a blank line and an object label) cannot be told from the slicer's by anything in the file; it is moved too."""
+    enable, adaptive, default = (split_list(cfg.get(k), numeric=True) for k in
+                                 ("enable_pressure_advance", "adaptive_pressure_advance", "pressure_advance"))
+    user = {float(v) for k, text in cfg.items() if k.lower().endswith("gcode") for v in PA_USER_RE.findall(text)}
+    values, found = {}, []
+    tool, manual = None, False
+    for i, l in enumerate(lines):
+        c = l[:1]
+        if c == "G":   # moves: the cheap test first
+            continue
+        if c == ";":
+            text = l[1:].strip()
+            if text.startswith(("CUSTOM_GCODE", "MANUAL_TOOL_CHANGE")):
+                manual = True
+            elif text.startswith(("LAYER_CHANGE", "CHANGE_LAYER")) or (text.startswith(("TYPE:", "FEATURE:")) and "Custom" not in text):
+                manual = False
+            continue
+        m = TOOL_RE.match(l) if c in "T \t" else None
+        if m:
+            tool = int(m.group(1))   # a T inside a custom section does not end it
+        elif c == "S" and tool is not None and (m := PA_DEFAULT_RE.fullmatch(l)):
+            values.setdefault(tool, set()).add(float(m.group(1)))
+            heated = PA_HEATED_RE.fullmatch(lines[i - 1]) if i else None
+            labelled = i and not lines[i - 1] and i + 1 < len(lines) and PA_OBJECT_RE.fullmatch(lines[i + 1])
+            if not manual and ((heated and int(heated.group(1)) == tool) or labelled):
+                found.append((i, tool, m.group(1)))
+    out = []
+    for i, t, v in found:
+        want = _num(u1._at(default, t))
+        if i > at and len(values[t]) == 1 and float(v) not in user and want is not None and u1._at(enable, t) == "1" \
+                and u1._at(adaptive, t) == "0" and float(v) == float(f"{want:.4g}"):
+            out.append((i, t, v))
+    return out
+
+
+def stored_pressure_advance(lines, values, mapping=None, cfg=None):
     """values {head: PA}: SET_PRESSURE_ADVANCE for those heads right after PRINT_START, so the start sequence
-    (flow calibration included) can't overwrite it. Unchanged without a PRINT_START line."""
-    tag = "  " + MARK + " spool pressure advance"
-    if any(l.endswith(tag) for l in lines):   # an earlier run's lines go first: the result depends on values only
-        lines = [l for l in lines if not l.endswith(tag)]
+    (flow calibration included) can't overwrite it. Unchanged without a PRINT_START line.
+    With mapping {tool: head} the chosen PA also takes the place of the slicer's fixed per-tool default
+    (_generated_pa_defaults: only what is proven generated), so the slicer's own lines after every tool change do not
+    overwrite it. cfg: settings(lines), when the caller has it. A rewritten line keeps its original value in its tag, and
+    each call starts from the lines as sliced: another choice, another map or none gives the same file as a first run."""
+    lines = _without_pa_edits(lines)
     at = _start_index(lines)
     if at is None or not values:
         return lines
-    added = [u1.pa_command(t, v) + tag
+    pa = {int(t): float(v) for t, v in values.items()}
+    heads = {int(k): int(h) for k, h in (mapping or {}).items()}
+    moved = {}
+    for i, t, was in _generated_pa_defaults(lines, at, settings(lines) if cfg is None else cfg) if heads else ():
+        head = heads.get(t)
+        if head in pa and float(f"{pa[head]:.4f}") != float(was):
+            moved[i] = f"SET_PRESSURE_ADVANCE ADVANCE={pa[head]:.4f}{PA_ORCA}{PA_TAG} (was {was})"
+    added = [u1.pa_command(t, v) + PA_TAG
              for t, v in sorted(values.items())]
+    lines = [moved.get(i, l) for i, l in enumerate(lines)] if moved else lines
     return lines[:at + 1] + added + lines[at + 1:]
+
+
+def _first_command(lines):
+    return next((i for i, l in enumerate(lines) if l.strip() and not l.lstrip().startswith(";")), len(lines))
+
+
+def _schedule_span(lines):
+    """(begin, end) slice of the scheduled wait, else None. It is only looked for above the first command."""
+    for i in range(_first_command(lines)):
+        if lines[i].startswith(SCHEDULE_BEGIN):
+            end = next((j for j in range(i + 1, len(lines)) if lines[j] == SCHEDULE_END), None)
+            return None if end is None else (i, end + 1)
+    return None
+
+
+def has_schedule(lines):
+    return _schedule_span(lines) is not None
+
+
+def apply_schedule(lines, delay_s, label=""):
+    """Make the file itself wait delay_s before it does anything, so no computer has to stay on: turn off any
+    active heaters first, then dwells and a countdown on the printer's screen before the first command, so nothing
+    heats or homes until the wait is over. An earlier wait is removed first; delay_s <= 0 only removes it.
+    ValueError above MAX_SCHEDULE_S."""
+    span = _schedule_span(lines)
+    if span:
+        lines = lines[:span[0]] + lines[span[1]:]
+    if delay_s <= 0:
+        return lines
+    if delay_s > MAX_SCHEDULE_S:
+        raise ValueError("a scheduled start waits at most %d hours" % (MAX_SCHEDULE_S // 3600))
+    total = int(delay_s * 1000)
+    wait = [" ".join([SCHEDULE_BEGIN, *label.split()]),
+            "M140 S0", *("M104 T%d S0" % t for t in range(u1.TOOLHEADS))]
+    for done in range(0, total, SCHEDULE_CHUNK_MS):
+        if done % 60000 == 0:
+            wait.append("M117 Scheduled: %dh %dm left" % divmod(-((done - total) // 60000), 60))
+        wait.append("G4 P%d" % min(SCHEDULE_CHUNK_MS, total - done))
+    wait += ["M117", SCHEDULE_END]
+    at = _first_command(lines)
+    return lines[:at] + wait + lines[at:]
 
 
 def tag_slicer(lines, version):

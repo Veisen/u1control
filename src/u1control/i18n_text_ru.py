@@ -3,6 +3,15 @@ page; the U1 is "принтер", so it takes masculine forms. Shared terms: п�
 таймлапс. Placeholders keep their order. Machine-assisted; a native speaker's review is welcome."""
 
 RU = {
+    "The active print changed or could not be verified. Nothing was cancelled.": "Текущая печать изменилась или её не удалось проверить. Ничего не отменено.",
+    "T%d changed. Check the spool, nozzle and pressure advance before saving again.": "Данные T%d изменились. Проверьте катушку, сопло и опережение давления перед повторным сохранением.",
+    "The file changed or is unavailable. Refresh Files and select it again.": "Файл изменён или недоступен. Обновите список файлов и выберите его снова.",
+    "U1 Control uploads are off for external print setup. Use a direct LAN preset with printer agents off.": "При внешней настройке печати отправка через U1 Control отключена. Используйте профиль прямого подключения по локальной сети и отключите агенты принтера.",
+    "Could not check the active print. Try again when the U1 reports its status.": "Не удалось проверить текущую печать. Повторите попытку, когда U1 сообщит о своём состоянии.",
+    "The file %s is in use. Wait for the print to finish before changing it or its folders.": "Файл %s используется. Прежде чем менять файл или его папки, дождитесь окончания печати.",
+    "The toolhead map changed or is unavailable. Check it before printing again.": "Карта головок изменилась или недоступна. Проверьте её перед повторной печатью.",
+    'the U1 holds the toolhead map %s from an earlier print setup; print again and confirm it, or restart the U1 to clear it': 'U1 хранит карту головок %s от прежней настройки печати; запустите печать снова и подтвердите её или перезапустите U1, чтобы сбросить её',
+    '%s is now at %s': '%s: новый адрес %s',
     'U1 print setup already done for this G-code; nothing sent again': 'настройка печати U1 для этого G-code уже выполнена; повторно ничего не отправлено',
     'unknown top-cover fan %r': 'неизвестный вентилятор верхней крышки %r',
     'not supported by this firmware': 'не поддерживается этой прошивкой',
@@ -21,6 +30,7 @@ RU = {
     'no G-code for plate %s in %s': 'нет G-code для стола %s в %s',
     'plate %s in %s is too large': 'G-code стола %s в %s слишком большой',
     'this G-code was not sliced for a Snapmaker U1': 'этот G-code не был нарезан для Snapmaker U1',
+    'the G-code selects the mixed (virtual) filament %s, which no U1 toolhead holds; slice it again so OrcaSlicer resolves it to its physical filaments': 'G-code выбирает смешанный (виртуальный) филамент %s, которого нет ни в одной головке U1; нарежьте заново, чтобы OrcaSlicer разложил его на физические филаменты',
     '%s. Pick other slots in the print dialog, or load the filament.': '%s. Выберите другие слоты в окне печати или загрузите филамент.',
     'the U1 is busy (%s); wait for it to finish first': 'U1 занят (%s); сначала дождитесь завершения',
     'the U1 is busy; wait for it to finish first': 'U1 занят; сначала дождитесь завершения',
@@ -54,9 +64,6 @@ RU = {
     "OrcaSlicer didn't let U1 Control read Snapmaker Orca's connection. Restart OrcaSlicer and allow it.": 'OrcaSlicer не разрешил U1 Control прочитать подключение Snapmaker Orca. Перезапустите OrcaSlicer и разрешите доступ.',
     'Connected to %s': 'Подключено к %s',
     'Snapmaker Cloud (experimental)': 'Snapmaker Cloud (экспериментально)',
-    'See the U1 selected in Snapmaker Orca through Snapmaker Cloud, also away from your network. Read-only: status, temperatures, progress, time left and toolheads.': 'Показывает U1, выбранный в Snapmaker Orca, через Snapmaker Cloud, в том числе вне вашей сети. Только чтение: состояние, температуры, ход печати, оставшееся время и головки.',
-    "Use Snapmaker Orca's connection": 'Использовать подключение Snapmaker Orca',
-    'Snapmaker Orca must be open on this computer and signed in. Printer controls stay off, and U1 Control never sees or keeps your Snapmaker sign-in.': 'Snapmaker Orca должен быть открыт на этом компьютере, и вы должны войти в него. Управление принтером остаётся отключённым, а U1 Control никогда не видит и не хранит ваши данные для входа в Snapmaker.',
     "Settings not saved: %s can't be read. Check its permissions and try again.": 'Настройки не сохранены: не удаётся прочитать %s. Проверьте права доступа и повторите попытку.',
     'AI control was not changed': 'доступ ИИ к управлению не изменён',
     'the printer list was not saved: it is not a valid list of printers': 'список принтеров не сохранён: это некорректный список принтеров',
@@ -155,7 +162,6 @@ RU = {
     'the connection timed out. Check that the printer is on and on the same network': 'время ожидания соединения истекло. Проверьте, что принтер включён и находится в той же сети',
     'the connection failed. Check that the printer is on and on the same network': 'не удалось установить соединение. Проверьте, что принтер включён и находится в той же сети',
     "waiting for your answer to OrcaSlicer's network permission for %s": 'ожидание вашего ответа на запрос OrcaSlicer о сетевом разрешении для %s',
-    'websocket calls need plain http': 'для вызовов websocket нужен обычный http',
     'printer refused the websocket': 'принтер отклонил websocket',
     'bad websocket handshake': 'ошибка рукопожатия websocket',
     'websocket closed': 'websocket закрыт',
@@ -252,7 +258,15 @@ RU = {
     "To send to any of your U1s from OrcaSlicer, save a copy of the U1 printer preset and select it: U1 Control leaves OrcaSlicer's own presets as they are": 'Чтобы отправлять из OrcaSlicer на любой из ваших U1, сохраните копию профиля принтера U1 и выберите её: U1 Control не меняет собственные профили OrcaSlicer',
     'the U1 picked in the print setup is no longer in Settings > Printers; send again': 'U1, выбранного в настройках печати, больше нет в разделе «Настройки > Принтеры»; отправьте ещё раз',
     '%s is busy (%s): the file is sent and nothing is started; print it from Files when it is free': 'Принтер %s занят (%s): файл отправлен, но ничего не запущено; запустите печать из «Файлов», когда принтер освободится',
-    '%s did not answer; check that it is on, then send again': 'Принтер %s не ответил; проверьте, что он включён, и отправьте снова',
+    "The U1 print bridge needs plain G-code. Turn off “Use 3MF instead of G-code” in the printer preset and send again.": "Мосту печати U1 нужен обычный G-code. Выключите «Сжатие G-кода перед отправкой» в профиле принтера и отправьте ещё раз.",
+    "U1 chosen for this upload": "Принтер U1, выбранный для этой отправки",
+    "The file was not sent.": "Файл не отправлен.",
+    "The upload was refused. No print start was requested.": "Загрузка файла отклонена. Запрос на запуск печати не отправлялся.",
+    "The file may have arrived. No print start was requested. Check Files on this U1. If in doubt, do not resend the file.": "Возможно, файл уже получен. Запрос на запуск печати не отправлялся. Проверьте раздел «Файлы» на этом U1. Если сомневаетесь, не отправляйте файл повторно.",
+    "The U1 confirmed receipt of the file.": "Принтер U1 подтвердил получение файла.",
+    "File delivery was not confirmed.": "Получение файла не подтверждено.",
+    "%s The start request was refused. Check this U1's status.": "%s Запрос на запуск печати отклонён. Проверьте состояние этого U1.",
+    "%s The print start was not confirmed. Printing may already be in progress. Check this U1's status. If in doubt, do not repeat the request.": "%s Запуск печати не подтверждён. Возможно, печать уже идёт. Проверьте состояние этого U1. Если сомневаетесь, не повторяйте запрос.",
     'Settings not saved: another OrcaSlicer window is saving them. Try again.': 'Настройки не сохранены: другое окно OrcaSlicer сейчас их сохраняет. Повторите попытку.',
     '%s is busy (%s): OrcaSlicer sends the file now. If you chose Print, the printer decides whether it starts it; check Files when it is free': 'Принтер %s занят (%s): OrcaSlicer сейчас отправляет файл. Если вы выбрали «Печать», принтер сам решит, запускать ли печать; проверьте «Файлы», когда он освободится',
     'another OrcaSlicer window keeps it': 'его удерживает другое окно OrcaSlicer',
@@ -265,6 +279,9 @@ RU = {
     "the U1 at %s asks for a login: type its API key (Moonraker's API key) and try again": 'U1 по адресу %s запрашивает вход: введите его ключ API (ключ API Moonraker) и повторите попытку',
     'the device at %s is not a Snapmaker U1': 'устройство по адресу %s — не Snapmaker U1',
     "%s now sends to the U1's new network address; save the preset to keep it": '%s теперь отправляет на новый сетевой адрес U1; сохраните профиль, чтобы изменение осталось',
+    "The U1 of %s moved: click the Wi-Fi icon next to the printer and enter %s": "U1 из %s сменила адрес: нажмите значок Wi-Fi рядом с принтером и введите %s",
+    "Allow the request OrcaSlicer shows, then send again": "Разрешите запрос, который показывает OrcaSlicer, затем отправьте снова",
+    "The spools linked to %s were not moved to %s (%s): link them again on the toolhead cards": "Катушки, привязанные к %s, не перенесены в %s (%s): привяжите их заново на карточках печатающих головок",
     'Set up U1 Control': 'Настроить U1 Control',
     'Welcome': 'Добро пожаловать',
     'U1 Control runs your Snapmaker U1 from OrcaSlicer over your local network: its status, camera, toolheads and files, and Print and Send from OrcaSlicer.': 'U1 Control управляет вашим Snapmaker U1 из OrcaSlicer по локальной сети: состояние, камера, головки и файлы, а также «Печать» и «Отправить» из OrcaSlicer.',
@@ -326,20 +343,22 @@ RU = {
     'multiACE preflight': 'Предпроверка multiACE',
     'Prepare multiACE jobs automatically (experimental)': 'Готовить задания multiACE автоматически (экспериментально)',
     'Off by default. Supports head and multi modes. Requires multiACE 1.94+ with the return-only API.': 'По умолчанию отключено. Поддерживает режимы head и multi. Требуется multiACE 1.94+ с API, который только возвращает файл.',
-    "Print prepares then starts; Send uploads the file as sliced. multiACE prepares the file through its return-only API. No printer-provided code runs in U1 Control. No U1 Control G-code edits are applied. Spool selection and colour tolerance are in Expert mode.": '«Печать» готовит и запускает; «Отправить» загружает файл без изменений после нарезки. multiACE готовит файл через API, который только возвращает результат. U1 Control не выполняет код, предоставленный принтером. Правки G-code от U1 Control не применяются. Выбор катушек и допуск по цвету — в режиме эксперта.',
+    "Print prepares then starts; Send uploads the file as sliced. multiACE prepares the file through its return-only API. No printer-provided code runs in U1 Control. No U1 Control G-code edits are applied.": '«Печать» готовит и запускает; «Отправить» загружает файл без изменений после нарезки. multiACE готовит файл через API, который только возвращает результат. U1 Control не выполняет код, предоставленный принтером. Правки G-code от U1 Control не применяются.',
     'multiACE 1.94 or newer with the return-only preflight API is required; nothing was started': 'Требуется multiACE 1.94 или новее с API предпроверки без запуска; ничего не запущено',
     'multiACE returned an incomplete or unsafe preflight answer; nothing was started': 'multiACE вернул неполный или небезопасный ответ предпроверки; ничего не запущено',
     "multiACE's slots, wiring or nozzles changed; run print setup again; nothing was started": 'Слоты, подключение или сопла multiACE изменились; повторите настройку печати; ничего не запущено',
-    'multiACE has no exact material and colour match for every filament; use multiACE Preflight': 'У multiACE нет точного совпадения по материалу и цвету для каждого филамента; используйте multiACE Preflight',
     'multiACE preflight failed: %s; nothing was started': 'Предпроверка multiACE не удалась: %s; ничего не запущено',
     "multiACE preflight cannot apply U1 Control's stored pressure advance or custom G-code changes": 'Предпроверка multiACE не может применить сохранённые в U1 Control pressure advance или пользовательские правки G-code',
-    'multiACE head-mode preflight': 'Предпроверка multiACE в режиме head',
-    'Prepare head-mode jobs with multiACE (experimental)': 'Готовить задания режима head через multiACE (экспериментально)',
-    'Off by default. Requires multiACE 1.94+ with the return-only API. Matching, initial loads and swaps stay with multiACE.': 'По умолчанию отключено. Требуется multiACE 1.94+ с API, который только возвращает файл. Подбор, начальную загрузку и замены ведёт multiACE.',
-    'Print prepares then starts; Send only stores the prepared file. If slots change later, run multiACE Preflight again. Exact material and colour matches only. No U1 Control G-code edits are applied.': '«Печать» готовит и запускает; «Отправить» только сохраняет файл. Если слоты позже изменятся, снова запустите multiACE Preflight. Только точное совпадение материала и цвета. Правки G-code от U1 Control не применяются.',
     'For multiACE head preflight use the U1 Control print bridge or printer agent, then send again': 'Для предпроверки multiACE в режиме head используйте мост печати U1 Control или агент принтера, затем отправьте снова',
     'multiACE preflight is deferred to the upload; no filament was loaded and nothing started': 'Предпроверка multiACE отложена до загрузки файла; филамент не загружался и ничего не запущено',
     'invalid multiACE preparation metadata': 'недопустимые метаданные подготовки multiACE',
+    "%s was busy during the print setup, so its toolhead map was not sent: the file is on the U1 and nothing was started; print it from Files": "%s была занята во время настройки печати, поэтому карта головок не отправлена: файл на U1, ничего не запущено; напечатайте его из раздела «Файлы»",
+    "another program uses port %d, so U1 Control's print bridge can't start and Print and Send can't reach the U1; close that program, then restart OrcaSlicer": "порт %d занят другой программой, поэтому мост печати U1 Control не может запуститься, а «Печать» и «Отправить» не доходят до U1; закройте эту программу и перезапустите OrcaSlicer",
+    'no answer from the printer in time; it may still be doing it. Check its state before trying again': 'принтер не ответил вовремя; возможно, он всё ещё выполняет команду. Проверьте его состояние, прежде чем повторять',
+    'U1 Control: %s was sent again while the earlier copy prints; the running print is booked with its own filament use, the new copy is not tracked.': 'U1 Control: %s отправлен повторно, пока печатается предыдущая копия; текущая печать учитывается со своим расходом филамента, новая копия не отслеживается.',
+    'U1 Control: a Spoolman or print ledger step failed (%s); the printer status goes on.': 'U1 Control: шаг Spoolman или журнала печати не удался (%s); состояние принтера обновляется дальше.',
+    'state %r': 'состояние %r',
+    'This is a copy prepared for one multiACE print; send the job again from OrcaSlicer': 'Это копия, подготовленная для одной печати с multiACE; отправьте задание снова из OrcaSlicer',
 }
 
 # Snapmaker Cloud (i18n_text_cloud.py)
@@ -353,7 +372,6 @@ RU_CLOUD = {
     "enter your email and password": "введите почту и пароль",
     "enter your email": "введите почту",
     "enter your email and the code": "введите почту и код",
-    "upload cancelled": "загрузка отменена",
     "no storage folder": "нет папки данных",
     "The U1 didn't answer through Snapmaker Cloud. Check that it is on and online.":
         "U1 не ответил через Snapmaker Cloud. Проверьте, что он включён и в сети.",
@@ -374,10 +392,13 @@ RU_CLOUD = {
     "See and control your U1 through your Snapmaker account, also away from your network.":
         "Следите за своим U1 и управляйте им через аккаунт Snapmaker, в том числе вне своей сети.",
     "Use Snapmaker Cloud": "Использовать Snapmaker Cloud",
-    "Camera and touchscreen stay on your network. Not signed in: the U1 selected in Snapmaker Orca, read-only, while "
-    "Snapmaker Orca is open and signed in.":
-        "Камера и сенсорный экран доступны только в вашей сети. Без входа: U1, выбранный в Snapmaker Orca, только для "
-        "чтения, пока Snapmaker Orca открыт и в нём выполнен вход.",
+    "Sign in here and choose your U1. Snapmaker Orca can stay closed. The camera and touchscreen need LAN.":
+        "Войдите здесь и выберите свой U1. Snapmaker Orca можно не открывать. Для камеры и сенсорного экрана нужна локальная сеть.",
+    "Select a user preset with the U1 Control print bridge to print through Snapmaker Cloud.": "Для печати через Snapmaker Cloud выберите пользовательский профиль с мостом печати U1 Control.",
+    "Allow read-only access through Snapmaker Orca":
+        "Разрешить доступ только для чтения через Snapmaker Orca",
+    "Only while signed out here. This option requires Snapmaker Orca to be open and signed in.":
+        "Только когда вы вышли из аккаунта здесь. Для этого откройте Snapmaker Orca и войдите в него.",
     "Snapmaker account": "Аккаунт Snapmaker",
     "U1 Control sends your password to Snapmaker only as a one-way code and never keeps it; it keeps the sign-in on "
     "this computer.":
@@ -403,5 +424,24 @@ RU_CLOUD = {
     'connection lost': 'соединение потеряно',
     'signed in again': 'выполнен повторный вход',
     'timeout': 'время ожидания истекло',
+    "Another file transfer is in progress. Wait for it to finish and try again.": "Уже идёт передача другого файла. Дождитесь её завершения и повторите попытку.",
+    "the U1 stopped without saving the file": "U1 остановился, не сохранив файл",
+    "no internet connection": "нет подключения к интернету",
+    "no answer": "нет ответа",
+    "secure connection failed": "не удалось установить защищённое соединение",
+    "the broker refused the login": "брокер отклонил вход",
+    "connection refused": "в соединении отказано",
+    "Snapmaker Cloud asked for this file in parts, which U1 Control can't send yet.":
+        "Snapmaker Cloud запросил этот файл по частям, а U1 Control пока так отправлять не умеет.",
+    "Sign in below to use your Snapmaker account.": "Войдите ниже, чтобы использовать свой аккаунт Snapmaker.",
 }
 RU.update(RU_CLOUD)
+
+RU.update({   # scheduled start (print setup)
+    "the scheduled start isn't valid; nothing was sent":
+        "запланированный запуск задан неверно; ничего не отправлено",
+    "a scheduled start doesn't work with multiACE; choose Print now. Nothing was sent":
+        "запланированный запуск не работает с multiACE; выберите «Печатать сейчас». Ничего не отправлено",
+    "this G-code already holds a scheduled start; slice it again to choose when it starts. Nothing was sent":
+        "в этом G-code уже задан запланированный запуск; нарежьте модель заново, чтобы выбрать время начала. Ничего не отправлено",
+})

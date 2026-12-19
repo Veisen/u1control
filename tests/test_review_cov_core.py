@@ -626,9 +626,9 @@ class MoonrakerTests(unittest.TestCase):
     def test_log_once_never_raises_on_a_broken_stream(self):
         broken = mock.Mock()
         broken.write.side_effect = UnicodeEncodeError("cp1252", "x", 0, 1, "no")
-        with mock.patch.object(moonraker, "_last_logged", [None]), mock.patch.object(sys, "stderr", broken):
+        with mock.patch.object(moonraker, "_recent_logged", {}), mock.patch.object(sys, "stderr", broken):
             moonraker.log_once("ünïcode")
-            self.assertEqual(moonraker._last_logged[0], "ünïcode")
+            self.assertIn("ünïcode", moonraker._recent_logged)
 
     def test_download_connection_failure_says_why(self):
         mr = Moonraker("10.0.0.9", opener=Opener(urllib.error.URLError(ConnectionRefusedError())))
@@ -654,13 +654,14 @@ class MoonrakerTests(unittest.TestCase):
         with self.assertRaisesRegex(PrinterError, "upload failed"):
             mr.upload(path, "a.gcode")
 
-    def test_upload_answer_that_is_not_json_is_empty(self):
+    def test_upload_answer_that_is_not_json_does_not_confirm_the_file(self):
         fd, path = tempfile.mkstemp()
         os.close(fd)
         self.addCleanup(os.remove, path)
         mr = Moonraker("10.0.0.9", opener=Opener(Resp(b"<html>ok</html>")))
         mr.base = mr.candidates[0]
-        self.assertEqual(mr.upload(path, "a.gcode"), {})
+        with self.assertRaisesRegex(PrinterError, "file may have arrived"):
+            mr.upload(path, "a.gcode")
 
     def test_delete_directory_sends_force(self):
         opener = Opener(Resp(b'{"result": {"ok": 1}}'))
@@ -863,12 +864,11 @@ class ServicePlumbingTests(unittest.TestCase):
         svc = Service(pub.append, log=lambda m: None)
         self.addCleanup(svc.close)
         svc.touch(camera=True, screen=True)
-        svc.frame_same, svc.screen_digest = 3, b"d"
+        svc.screen_digest = b"d"
         svc.touch(camera=True, screen=True)   # already on: no fresh start
-        self.assertEqual((svc.frame_same, svc.screen_digest), (3, b"d"))
-        svc.camera_keepalive_at = 99.0
+        self.assertEqual((svc._camera_turns, svc.screen_digest), (0, b"d"))
         svc.touch(camera=False, screen=False)
-        self.assertEqual((svc.camera_on, svc.screen_on, svc.camera_keepalive_at), (False, False, 0.0))
+        self.assertEqual((svc.camera_on, svc.screen_on, svc._camera_turns), (False, False, 1))
 
     def test_close_from_one_of_its_own_threads_does_not_join_itself(self):
         svc = Service(lambda m: None, log=lambda m: None)
@@ -926,7 +926,16 @@ class ServiceCommandTests(unittest.TestCase):
         self.run_cmd("pause")
         self.client.pause.assert_called_once()
         self.client.cancel.return_value = "c"
-        self.assertEqual(self.run_cmd("cancel")["result"], "c")
+        self.assertIn("error", self.run_cmd("cancel"))
+        self.client.cancel.assert_not_called()
+        self.svc.firmware_sure = True
+        self.client.metadata.return_value = {"estimated_time": 100}
+        self.client.query.return_value = idle_status("paused")
+        self.client.query.return_value["print_stats"]["filename"] = "part.gcode"
+        self.svc._push_status()
+        job = {key: self.svc.last_view[key] for key in ("job_id", "filename")}
+        self.assertEqual(self.run_cmd("cancel", job=job)["result"], "c")
+        self.client.cancel.assert_called_once_with()
         self.run_cmd("resume")
         self.client.resume.assert_called_once()
 
@@ -1073,20 +1082,6 @@ class ServiceMonitorTests(unittest.TestCase):
         self.client.metadata.side_effect = err
         self.assertIsNone(self.svc._estimate(self.client, "a.gcode"))
         self.assertEqual(self.svc.job_estimate, ("a.gcode", None))
-
-    def test_camera_keepalive_failure_is_logged_and_frame_still_read(self):
-        self.client.ws_call.side_effect = PrinterError("ws down")
-        self.client.raw.return_value = (b"\xff\xd8jpeg", {})
-        with self.bound():
-            self.svc._push_frame()
-        self.assertTrue(any("camera.start_monitor: ws down" in m for m in self.logs))
-        self.assertEqual(self.pub[-1]["type"], "frame")
-
-    def test_camera_answer_that_is_not_a_jpeg_raises(self):
-        self.svc.camera_keepalive_at = time.monotonic() + 100
-        self.client.raw.return_value = (b"<html>", {})
-        with self.bound(), self.assertRaisesRegex(PrinterError, "no image"):
-            self.svc._push_frame()
 
     def test_screen_answer_that_is_not_a_png_is_a_screen_error(self):
         self.svc.firmware = {"kind": "extended", "version": ""}

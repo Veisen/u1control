@@ -142,6 +142,10 @@ class JointCase(unittest.TestCase):
         plugin_dir = self.data / "orca_plugins" / "spooler"
         plugin_dir.mkdir()
 
+        # One OrcaSlicer process per test: the plugin mesh's in-memory registry starts empty (another test module that
+        # loaded U1 Control and never unloaded it would otherwise still be "on the mesh" here).
+        sys.modules.pop("orca_plugin_mesh", None)
+        self.addCleanup(sys.modules.pop, "orca_plugin_mesh", None)
         self.orca = fakes.install_orca(preset={"name": U1_TARGET, "printer_model": PRINTER_NAME}, storage=str(self.storage))
         self.orca.host.preset.bundles.reload_local = lambda bundle: None
         self.orca.PluginType = types.SimpleNamespace(Pages="Pages")
@@ -478,7 +482,7 @@ class KeepSlotsMarkerTest(JointCase):
         self.assertTrue(self.sync(auto=True).startswith("Project filaments set"))
 
 
-class UsageTest(JointCase):
+class UsageBase(JointCase):
     def run_print(self):
         """Spooler's bookings for one print that u1control also follows."""
         fake, svc = self.fake, self.svc
@@ -500,6 +504,8 @@ class UsageTest(JointCase):
         # too, but only notes it in its history ("record": u1control books the U1's toolheads).
         return [e for e in events if e[0] in ("end", "missed") and not e[2].get("record")]
 
+
+class UsageTest(UsageBase):
     def test_one_booking_per_used_toolhead_from_u1control_none_from_spooler(self):
         self.start()
         self.bind(0, 9)
@@ -524,7 +530,7 @@ class UsageTest(JointCase):
         self.assertEqual(self.fake.uses, [])  # extended firmware: SpoolLink books, not u1control and not Spooler
 
 
-class DiscoveryTest(UsageTest):
+class DiscoveryTest(UsageBase):
     """Both plugins as built now, in one process and one data folder: presence files, Spooler's stock in
     U1 Control, load orders, unload and reload. Spooler's beat thread is held still (PEER_BEAT) and its
     ticks are run by hand, so nothing depends on timing."""
@@ -659,11 +665,76 @@ class DiscoveryTest(UsageTest):
         self.assertEqual(json.loads((self.data / "u1control" / "presence.json").read_text())["state"], "stopped")
 
 
+class MeshDiscoveryTest(DiscoveryTest):
+    """The same, with both plugins on the plugin mesh as in a real OrcaSlicer (U1-001, U1-005): U1 Control joins it in
+    register_capabilities, so Spooler (0.39.17+) reads U1 Control from its mesh entry, and U1 Control reads Spooler's
+    stock from its "spool_source" capability. The file-only runs above stand for an older Spooler."""
+
+    def setUp(self):
+        super().setUp()
+        if not hasattr(self.sp, "_view"):
+            self.skipTest("Spooler before 0.39.17 has no plugin mesh: the file-only runs above cover it")
+        self.u1ns["GUIDE_AFTER_INSTALL"] = False
+
+    def load_u1control(self):
+        self.u1ns["join_mesh"](str(self.storage))   # register_capabilities: join_mesh, then mesh_ready
+        self.u1ns["mesh_ready"]()
+        self.addCleanup(self.u1ns["leave_mesh"])
+        return super().load_u1control()
+
+    def shown(self, refresh=False):
+        view = super().shown(refresh)
+        if view["stock"]["code"] == "own" and not hasattr(self.sp, "_merged"):
+            # Spooler before 0.42.1 (SPL-001) ignores the stock request in a mesh companion's presence file: its own
+            # tab's Spoolman read is what fills spool_source. Do that read, as its tab would, and look again.
+            self.sp.get_spools("http://" + self.fake.host)
+            view = self.svc.cmd_stock()
+        return view
+
+    def test_u1control_unload_stops_spooler_publishing(self):
+        """Off the mesh and with its presence stopped, U1 Control is gone for Spooler: no peer, no stock request."""
+        self.start()
+        with self.spooler_settings():
+            self.load_spooler()
+            self.load_u1control()
+            self.assertTrue(self.shown()["stock"]["rows"])
+            self.u1ns["stop_link"]()
+            self.u1ns["leave_mesh"]()
+            self.assertIsNone(self.sp._read_peer("u1control"))
+            self.assertIsNone(self.sp.peer_wants("u1control"))
+
+    def test_stock_comes_with_spoolers_marks_over_the_mesh(self):
+        self.start()
+        with self.spooler_settings():
+            self.load_spooler()
+            self.load_u1control()
+            self.assertIsNotNone(self.sp._view().peer("u1control", legacy=False))
+            view = self.shown(refresh=True)
+            self.assertEqual((view["spooler"]["state"], view["stock"]["code"], view["same_spoolman"]), ("active", "ok", True))
+            self.assertEqual(view["stock"]["low_stock_grams"], 100)
+            self.assertTrue(view["stock"]["key"].startswith(self.sp._peer["mesh"].session + ":"))
+            self.assertEqual(self.svc.spooler_spoolman(), "http://" + self.fake.host)
+
+    def test_spooler_sees_a_link_made_in_u1control_through_slot_links(self):
+        self.start()
+        with self.spooler_settings():
+            self.load_spooler()
+            self.load_u1control()
+            self.sp.watch_peer_links()
+            seen = self.sp._peer["seen"].get("u1control")
+            self.svc.cmd_bind_spool(0, 9)
+            self.u1ns["_link"].presence.write()   # the presence beat publishes slot_links on the mesh
+            self.sp._core._spool_cache["time"] = 0.0
+            self.sp.watch_peer_links()
+            self.assertNotEqual(self.sp._peer["seen"]["u1control"], seen)
+            self.assertEqual(self.sp._core._spool_cache["time"], float("-inf"))   # Spooler re-reads Spoolman at once
+
+
 class MultiPrinterTest(JointCase):
     """Several U1s in U1 Control (the preset's printer plus saved "Garage" and "Office") sharing one Spoolman:
     U1 Control publishes each printer's location prefix in its presence, Spooler reads it, and both plugins
-    bind, link and book every printer's toolheads alike, never another printer's spool. Spooler compares
-    addresses by host name only, so each printer gets its own: the preset's 127.0.0.1 (also Spoolman), Office
+    bind, link and book every printer's toolheads alike, never another printer's spool. Spooler before 0.43
+    compares host names only, so the shared fixtures use the preset's 127.0.0.1 (also Spoolman), Office
     at localhost (a second fake U1, reachable for its booking), Garage at a documentation address never
     contacted."""
 
@@ -719,16 +790,43 @@ class MultiPrinterTest(JointCase):
         return {i: t["spool_id"] for i, t in enumerate(doc["print"]["ams"]["ams"][0]["tray"])
                 if t.get("linked") == "u1control"}
 
+    @property
+    def reads_ports(self):
+        # Check the contract of the reader under test, including the 0.42 release fixture.
+        return tuple(map(int, self.sp.PLUGIN_VERSION.split(".")[:2])) >= (0, 43)
+
     def test_presence_lists_every_printer_and_spooler_reads_it(self):
         presence = json.loads((self.data / "u1control" / "presence.json").read_text())
         self.assertEqual(presence["locations"], [{"host": h, "name": n} for n, h in self.hosts.items()])
         self.assertEqual(sorted(self.sp.peer_locations(presence, "u1control")),
-                         sorted((h.split(":")[0], n) for n, h in self.hosts.items()))
+                         sorted((h if self.reads_ports else h.split(":")[0], n) for n, h in self.hosts.items()))
         for name, host in self.hosts.items():
             names = self.sp.location_names(U1_TARGET, "http://" + host)
             self.assertEqual(names[0], name)          # the published name first...
             self.assertFalse({n for n in self.hosts if n != name} & set(names), names)   # ...never another's
             self.assertEqual(self.sp.location_write(U1_TARGET, "http://" + host), name)
+
+    def test_two_u1s_on_one_host_publish_distinct_ports_and_link_names(self):
+        first, second = "192.0.2.10:7125", "192.0.2.10:7126"
+        cfg = {"host": first, "printer_name": "Garage U1", "printers": self.u1ns["settings"].clean_printers([
+            {"name": "Office", "host": second, "api_key": ""}])}
+        self.u1ns["publish_locations"](cfg)
+        self.u1ns["_link"].presence.write()
+        presence = json.loads((self.data / "u1control" / "presence.json").read_text())
+        self.assertEqual(presence["locations"], [{"host": first, "name": "Garage U1"}, {"host": second, "name": "Office U1"}])
+        peers = self.sp.peer_locations(presence, "u1control")
+        if not self.reads_ports:
+            # Both entries survive, but a legacy reader cannot select between them by port.
+            self.assertEqual(peers, [("192.0.2.10", "Garage U1"), ("192.0.2.10", "Office U1")])
+            return
+        self.assertEqual(peers, [(first, "Garage U1"), (second, "Office U1")])
+        self.sp.watch_peer_links()
+        for address, name, other in [(first, "Garage U1", "Office U1"), (second, "Office U1", "Garage U1")]:
+            with self.subTest(address=address):
+                names = self.sp.location_names(U1_TARGET, "http://" + address)
+                self.assertEqual(names[0], name)
+                self.assertNotIn(other, names)
+                self.assertEqual(self.sp.location_write(U1_TARGET, "http://" + address), name)
 
     def test_each_printer_binds_its_own_spools_in_both_plugins(self):
         expected = {"Snapmaker U1": {1: 23}, "Garage U1": {0: 21, 1: 23, 2: 25}, "Office U1": {0: 22, 1: 23}}

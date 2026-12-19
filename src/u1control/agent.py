@@ -135,12 +135,7 @@ def tray_type(ftype, sub_type=""):
 def material_family(material):
     """OrcaFilamentLibrary family of a material, or None: the table, else the longest family named in it as a
     whole word. A nylon grade (PA6, PA12-CF) is its nylon: Generic PA / PA-CF, never an empty id (Generic PLA)."""
-    return filmatch.generic_family(_ungraded(material), FILAMENT_FAMILIES)
-
-
-def _ungraded(material):
-    """'PA6-CF' / 'PA12' -> 'PA-CF' / 'PA': the grade number dropped, the filler kept."""
-    return re.sub(r"(?i)\b(P?PA)(?:6|11|12|66|612)(?=\b|-)", r"\1", " ".join(str(material or "").split()))
+    return filmatch.generic_family(material, FILAMENT_FAMILIES)   # filmatch resolves nylon grades (ui-foundation 5.27)
 
 
 # filament_id of Snapmaker's own "@U1" presets (OrcaSlicer resources/profiles/Snapmaker/filament), by the type and
@@ -175,7 +170,7 @@ def generic_filament_id(material, sub_type=""):
         suffix = _SUB_TYPES.get(sub, "")
         if suffix and not material.endswith(suffix):
             material += suffix
-    return filmatch.generic_filament_id(_ungraded(material), FILAMENT_FAMILIES)
+    return filmatch.generic_filament_id(material, FILAMENT_FAMILIES)
 
 
 def _rgba(colour):
@@ -235,8 +230,17 @@ def _slot_tray(tray_id, slot):
             or generic_filament_id(kind)}
 
 
+def _int(value, default=0):
+    """value as an int; default for anything that is not a finite number (NaN, infinity, text, None, a bool)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return default
+    return int(value)
+
+
 def _climate(value, as_int=False):
-    return str(int(value) if as_int else value) if isinstance(value, (int, float)) and not isinstance(value, bool) else "0"
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return "0"
+    return str(_int(value) if as_int else value)
 
 
 def _ace_units(ace, heads, preferred, extruders):
@@ -326,7 +330,7 @@ def push_status(view, preferred=None, thumbnail="", printer_type=U1_MODEL_ID):
         "subtask_name": view.get("filename") or "", "gcode_file": view.get("filename") or "",
         "mc_percent": int(round(max(0.0, min(1.0, progress)) * 100)),
         "mc_remaining_time": _remaining_minutes(view),
-        "layer_num": int(view.get("layer") or 0), "total_layer_num": int(view.get("total_layers") or 0),
+        "layer_num": _int(view.get("layer")), "total_layer_num": _int(view.get("total_layers")),
         "spd_lvl": speed_level(view.get("speed_factor")),
         "lights_report": [{"node": CHAMBER_LIGHT, "mode": "on" if view.get("light") else "off"}],
         **ams_block(view.get("heads") or [], preferred, view.get("ace"), view.get("extruders")),
@@ -345,7 +349,8 @@ def speed_level(factor):
 
 def camera_source(webcams, base):
     """(CameraStreamMode name, absolute URL) for the Device tab, from a /server/webcams/list result: the first enabled
-    webcam's MJPEG or RTSP stream (OrcaSlicer plays those), else its snapshot; with no webcam (the stock firmware lists
+    webcam's MJPEG or RTSP stream (OrcaSlicer plays those; next to a WebRTC stream the Extended Firmware serves the
+    same camera as MJPEG), else its snapshot; with no webcam (the stock firmware lists
     none) the stock camera picture, which needs camera.start_monitor to stay current (monitor_due)."""
     def absolute(url):   # network streams only: never a local file or a script
         url = urllib.parse.urljoin(base.rstrip("/") + "/", url.strip()) if isinstance(url, str) and url.strip() else ""
@@ -359,6 +364,9 @@ def camera_source(webcams, base):
             return "RTSP", stream
         if stream and (not service or service.startswith("mjpegstreamer")):
             return ("HTTPS" if stream.lower().startswith("https://") else "HTTP"), stream
+        folder = stream[:-len("webrtc")] if service == "webrtc-camerastreamer" and stream.endswith("/webrtc") else ""
+        if folder and absolute(cam.get("snapshot_url")) == folder + "snapshot.jpg":
+            return ("HTTPS" if folder.lower().startswith("https://") else "HTTP"), folder + "stream.mjpg"
         if absolute(cam.get("snapshot_url")):
             return "HTTP_SNAPSHOT", absolute(cam.get("snapshot_url"))
     return "HTTP_SNAPSHOT", absolute(STOCK_CAMERA)
@@ -654,7 +662,11 @@ def prepare_gcode(path, plate_index, options, view, ams_mapping, version, work_d
         cfg = gcode.settings(lines)
         if not gcode.is_u1(cfg):
             raise JobError(tr("this G-code was not sliced for a Snapmaker U1"))
-        mapping, filaments, heads, choice = None, gcode.filaments(lines, cfg), None, None
+        try:
+            filaments = gcode.filaments(lines, cfg)
+        except gcode.VirtualTool as e:   # a mixed colour's virtual filament as a T command: no toolhead holds it
+            raise JobError(str(e)) from None
+        mapping, heads, choice = None, None, None
         done = setup_done(lines)
         ace = multiace or u1.multiace(view)   # multiACE routes the filaments: no mapping, the file left as sliced
         if view is not None:
@@ -673,7 +685,8 @@ def prepare_gcode(path, plate_index, options, view, ams_mapping, version, work_d
                     raise JobError(tr("%s. Pick other slots in the print dialog, or load the filament.") % "; ".join(problems))
         if not done and not ace:
             lines, _ = gcode.process(lines, cfg, options, mapping, heads, version)
-            lines = gcode.stored_pressure_advance(lines, (choice or {}).get("pa"))
+            lines = gcode.stored_pressure_advance(lines, (choice or {}).get("pa"), mapping, cfg)
+            lines = gcode.apply_schedule(lines, (choice or {}).get("delay_s", 0))
             gcode.write(tmp, lines + ([SETUP_DONE] if choice else []), newline)
         return tmp, mapping, filaments, choice, done
     except BaseException:
@@ -698,6 +711,35 @@ def changed_head(before, after, heads):
     """The first of `heads` (0-based) whose HEAD_FACTS differ between two toolhead lists (u1.summarize's "heads"), or
     None."""
     return next((t for t in heads if any(before[t].get(k) != after[t].get(k) for k in HEAD_FACTS)), None)
+
+
+CHANGED_BEFORE_SEND = "T%d changed after you chose the toolheads (%s); nothing was sent. Send again."   # plugin's CHANGED_HEAD
+
+
+def nozzle_kind(head):
+    """A toolhead's nozzle type as u1.pa_key keys a spool's PA: a firmware that reports none has standard nozzles."""
+    return head.get("nozzle") or "standard"
+
+
+def has_print_start(lines):
+    """True when gcode.stored_pressure_advance has a PRINT_START line to put the PA after (without one it adds none)."""
+    return gcode._start_index(lines) is not None
+
+
+def pa_nozzle_changed(before, after, choice, mapping, placed, ace=False):
+    """The first head (0-based) that took a stored PA (0 too) from the print setup's choice whose nozzle type differs
+    between two toolhead lists (u1.summarize's "heads"), or None: that PA was picked for the other type's key. Only the
+    mapped heads count, and only when the PA went into the G-code: placed (has_print_start of its lines) and not
+    multiACE."""
+    pa = {int(t): v for t, v in ((choice or {}).get("pa") or {}).items()} if placed and not ace else {}
+    return next((t for t in sorted(set(mapping.values()) & set(pa)) if nozzle_kind(before[t]) != nozzle_kind(after[t])), None)
+
+
+def nozzle_change(before, after):
+    """"Standard → High Flow": what changed on a head for pa_nozzle_changed's message (names already translated)."""
+    return f"{u1.nozzle_name(nozzle_kind(before))} → {u1.nozzle_name(nozzle_kind(after))}"
+
+
 SETUP_DONE = gcode.MARK + " print setup done"   # last line of G-code that went through print setup
 
 
@@ -758,8 +800,26 @@ def run_job(client, path, name, plate_index, ams_mapping, options, offered_prefs
     if u1.machine_busy(view) and not switchable:
         raise JobError(_busy_reason(view))
     prefs = job_prefs(offered_prefs(view), task.get("bed_leveling"), task.get("flow_cali"), task.get("timelapse"))
+    placed = [False]   # the G-code the print setup was shown: does it have a PRINT_START for the stored PA?
+
+    def choose_noting(*args):
+        placed[0] = has_print_start(args[4])
+        return choose(*args)
     tmp, mapping, filaments, choice, done = prepare_gcode(path, plate_index, options, view, ams_mapping, version, work_dir,
-                                                    prefs, choose)
+                                                    prefs, choose_noting if choose else None)
+    pa_map = mapping   # the toolheads the stored PA was written for (mapping is zeroed by a multiACE rewrite)
+    pa_ace = choice.get("multiace", u1.multiace(view)) if choice else False
+
+    def refuse_nozzle(seen, message):
+        """The stored PA was chosen for the nozzle type its head had. A filament change on a mapped head has its own
+        text and goes first."""
+        heads = sorted(set(pa_map.values()))
+        t = pa_nozzle_changed(view["heads"], seen["heads"], choice, pa_map, placed[0], pa_ace)
+        if t is not None:
+            f = changed_head(view["heads"], seen["heads"], heads)
+            if f is not None:
+                raise JobError(tr(message) % (f + 1, u1.head_change(view["heads"][f], seen["heads"][f])))
+            raise JobError(tr(message) % (t + 1, nozzle_change(view["heads"][t], seen["heads"][t])))
     try:
         if choice:
             prefs, view = choice["prefs"], {**view, "heads": choice.get("heads") or view["heads"]}
@@ -769,6 +829,7 @@ def run_job(client, path, name, plate_index, ams_mapping, options, offered_prefs
             now = u1.summarize(client.query(u1.STATUS_OBJECTS))   # the print setup may have stayed open a while
             if u1.machine_busy(now):
                 raise JobError(_busy_reason(now))
+            refuse_nozzle(now, CHANGED_BEFORE_SEND)   # nothing is uploaded yet
         elif u1.machine_busy(view):   # switchable, but no print setup was shown
             raise JobError(_busy_reason(view))
         # Re-read the chosen endpoint, not the printer used before the setup opened.
@@ -777,6 +838,8 @@ def run_job(client, path, name, plate_index, ams_mapping, options, offered_prefs
         expected_mode = choice.get("ace_mode", (view.get("ace") or {}).get("mode")) if choice else (view.get("ace") or {}).get("mode")
         if options.get("multiace_preflight") and (current.get("ace") or {}).get("mode") != expected_mode:
             raise JobError(tr(multiace_preflight.CHANGED))
+        if current is not view:   # the preflight's own read, before anything is uploaded
+            refuse_nozzle(current, CHANGED_BEFORE_SEND)
         if multiace_preflight.enabled(options, current):
             if u1.machine_busy(current):
                 raise JobError(_busy_reason(current))
@@ -805,6 +868,7 @@ def run_job(client, path, name, plate_index, ams_mapping, options, offered_prefs
         t = changed_head(view["heads"], after["heads"], sorted(set(mapping.values())))
         if t is not None:
             raise JobError(tr(HEAD_CHANGED) % (t + 1, u1.head_change(view["heads"][t], after["heads"][t])))
+        refuse_nozzle(after, HEAD_CHANGED)   # the file went up with the PA of the other nozzle type
         if receipt:
             multiace_preflight.revalidate(client, receipt, cancelled)
         if stage:

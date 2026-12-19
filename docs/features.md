@@ -12,8 +12,8 @@ runs and what it leaves alone.
 
 u1control works with the stock Snapmaker firmware and with the
 [U1 Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware), and picks up the
-extra features of the Extended Firmware by itself. Everything stays on your local network, and the plugin needs
-no extra Python packages.
+extra features of the Extended Firmware by itself. By default everything stays on your local network (the opt-in
+Snapmaker Cloud mode is the exception), and the plugin needs no extra Python packages.
 
 ## Print setup
 
@@ -26,7 +26,8 @@ file leaves OrcaSlicer, the way Snapmaker Orca does.
   Empty heads and material mismatches are flagged before anything is sent.
 - The print options go to the printer with the same commands Snapmaker Orca uses: auto bed leveling,
   flow calibration and time-lapse, plus auto-refill, tangle detection, unload when done and light off
-  when done when the firmware offers them.
+  when done, spaghetti detection and the foreign object check when the firmware offers them. "Refill from any
+  colour" lets auto-refill use a spool of another colour.
 - The top-cover mode follows Snapmaker's rule for the filaments in the print, or the mode you pick.
 - Nothing is sent while the U1 is printing, loading, calibrating or updating.
 - Nozzle check: on firmware 1.6.0 and newer each toolhead reports its nozzle (Standard or High Flow,
@@ -40,18 +41,31 @@ file leaves OrcaSlicer, the way Snapmaker Orca does.
   `pressure_advance_matrix` extra field (`{"0.4_standard": 0.032}`, the schema of SpoolLink's pressure advance,
   paxx12 Extended Firmware PR #649, and of multiACE).
 
-The window (**U1 Control — print setup**) opens before every print while **Show print setup before
+The window (**U1 Control — print setup**) opens for every newly sliced job while **Show print setup before
 sending** is on, which is the default. It shows the print and the printer, one card per filament with the head
 it prints from, a top view coloured by head, **Refresh**, **Auto mapping** and **Heads settings**, the print
 options, **Print preferences** and the top-cover fans. Each option appears only when the printer's command
-list (Moonraker `/printer/gcode/help`) has its command. While the U1 is busy the settings can't change and
-nothing is sent. With the setting off (Expert), the file goes out with the toolheads u1control matched, and a
-different material, an empty toolhead or a busy U1 is refused.
+list (Moonraker `/printer/gcode/help`) has its command. Turning off the window in Expert keeps the
+material and empty-toolhead checks. While the U1 is busy, **Send** through the print host can store a file
+for later without changing print options or starting a second print. When resending G-code that already
+carries the U1 print setup marker, U1 Control skips the window and can reapply the recorded options when idle.
+
+**Start** chooses when this print begins: **Print now** (the default), **At date & time** or **After delay**,
+from 1 minute to 72 hours. It turns off active heaters and writes the wait at the top of the G-code as short
+dwells with a countdown on the U1's screen, before anything heats or homes, so the computer can be turned off
+and stock firmware is enough. Cancel on the U1 or in the Dashboard at any time. Things to know:
+
+- The wait begins when the print starts. With **Send** (nothing started), it begins when you start the stored
+  file, and printing that file again waits the same time again.
+- The choice applies to this print only and is never remembered. Slice again to send the job with another one.
+- Not offered while the U1 is busy or with multiACE. No wait is added to a file that is only stored, because the
+  U1 is busy or OrcaSlicer's preset points at another printer.
 
 Print setup runs when OrcaSlicer sends the print through the U1's print host (**Print** or **Send**).
-It does not run for **Export G-code** or for **Print** on the U1 Control Files page. With OrcaSlicer's
+It does not run for **Export G-code** or for **Print** on the U1 Control Files page (when the U1 still holds a toolhead
+map from an earlier print setup, that **Print** shows the map and asks first). With OrcaSlicer's
 **Use printer agents instead of print hosts** preference on, the same window opens from the printer agent
-(below). **Settings > Print setup** in the U1
+(below). **Settings > Printing > Print setup** in the U1
 Control tab says whether your process preset runs it.
 
 ## Printer agent
@@ -68,7 +82,7 @@ Print dialog and Device tab work with the U1:
    `u1control` and its host to the U1's IP address. Save the preset. The U1 then shows in the Device tab's
    printer list; it comes from the preset's host, or from the host in U1 Control's own settings when one is set.
 
-OrcaSlicer doesn't let plugins read this preference. **Settings > Requirements** in the U1 Control tab
+OrcaSlicer doesn't let plugins read this preference. **Settings > About > Requirements** in the U1 Control tab
 shows **On** once OrcaSlicer connects to the U1 through the u1control agent (or reports it as the
 selected printer's agent), and **Not detected** before that, with these steps.
 
@@ -187,7 +201,7 @@ in #225.
   cannot distinguish Print from Send, so the opted-in workflow stops with directions to use one of those entry
   points. The ace mode the U1 reports must match multiACE's own: a head-mode job is never prepared as multi or
   the other way round.
-- **Spool selection** (Expert mode, *multiACE preflight: spool selection*): **Auto** (default) takes multiACE's
+- **Spool selection** (Settings > Printing, both modes, *multiACE preflight: spool selection*): **Auto** (default) takes multiACE's
   match without asking; **On mismatch** opens a spool picker only when no spool matches, with the reason shown;
   **Manual** always opens the picker. Before any picker, the export's own materials, colours, nozzle diameters
   and used tools must be what multiACE's report describes; a report that disagrees stops the job and never
@@ -200,7 +214,7 @@ in #225.
   (OrcaSlicer's window thread can be busy) and is answered within 15 minutes. Through the print bridge
   OrcaSlicer waits at most **4 minutes** for an upload, picking included: a slower pick ends with "multiACE
   preflight failed: timeout (...)", a cancelled one with "spool picking was cancelled".
-- **Colour tolerance** (Expert mode, *multiACE preflight: colour tolerance*): **Exact** (default) needs the same
+- **Colour tolerance** (Settings > Printing, both modes, *multiACE preflight: colour tolerance*): **Exact** (default) needs the same
   colour; **Near** accepts close shades (ΔE up to 25) and multiACE's fallback matches; **Material only** checks the
   material alone. An unknown value counts as Exact. In head mode the colour is checked twice: against multiACE's
   report and against the live slot or feeder itself.
@@ -275,25 +289,33 @@ On every U1 slice u1control also fixes the G-code. Each fix can be turned off in
     on the printer and the closest spool is linked. For prints sent through the U1 print setup, each
     head's estimated filament use is recorded when the print finishes (stock firmware; see
     [the Spooler contract](spooler-contract.md#filament-use) for what is and isn't covered).
-  - With the Extended Firmware: the printer's touchscreen (Remote Screen), live, and tappable.
+  - With the Extended Firmware: the printer's touchscreen (Remote Screen), live, and tappable with a mouse or touch
+    (the keyboard can't operate it).
   - Resume or discard a print interrupted by a power cut, and see the printer's error list.
-- **Stock:** Spooler's stock, when Spooler runs in the same OrcaSlicer. Choose a toolhead on the left
+- **Spools:** Spooler's stock, when Spooler runs in the same OrcaSlicer. Choose a toolhead on the left
   (T1 to T4, each with the spool that is in it), then **Link to T1** on a spool's row. Search, filter
   by material or by the chosen toolhead's material. The tab shows how many spools there are.
 - **Files:** the printer's folders as a tree, the open folder's files as a list, and the selected
   file's picture, details and actions (**Print**, **Save**, **Rename**) beside it. Select several
   files (click, Ctrl or Cmd-click, Shift-click, or the checkboxes), then **Move to…** a folder or
   drag them onto a folder in the tree, or **Delete** them: one question, with the names. Create a
-  folder, and rename, move or delete the open one. Filter the list by name. Nothing is ever replaced:
-  a rename or move onto a name the folder already has is refused. The printer's camera folder is read
-  only: its files can be saved.
+  folder, and rename, move or delete the open one. Filter the list by name. U1 Control checks the active
+  job before each change to a print file or folder. During a print or pause, the file marked **In use**
+  and its parent folders cannot be renamed, moved or deleted. You can still download it and manage other
+  files. If the U1 cannot report the job, try again when its status is available. A rename or move onto
+  an existing name is refused. You can save files from the read-only camera folder.
   - **Time-lapses:** every video the U1 recorded, newest first, with its cover picture, the print's
     name, the date and the size. **Save** copies the video to `Downloads/u1control` on your computer;
     **Delete** asks first, then removes the video and its cover pictures from the printer. Both work
     while the U1 prints.
 - **Console:** a Dashboard widget (no tab of its own): send G-code and see the printer's replies; `M112` runs the E-stop.
+- **Printers:** with two or more saved printers, a tab shows them all at once: state, the file printing with its
+  progress and time left, temperatures, and a camera picture renewed every few seconds. Pause, Resume and Cancel
+  (asked first) work on each printing card; Open makes that printer the one in use. Nothing on this tab moves or
+  heats.
 - **Layout:** **Edit layout** on the Dashboard arranges its widgets (status, toolheads, controls,
-  temperatures and fans, camera, printer screen, console, files shortcut) on a grid: drag to move,
+  temperatures and fans, camera, printer screen, console, files shortcut, bed mesh and, with multiACE,
+  filament units) on a grid: drag to move,
   drag an edge or corner to resize, remove, add from the list, and each widget's settings. Arrow keys
   move a focused widget and Shift with the arrows resizes it. Named layouts can be created, switched,
   renamed, deleted and reset to the default; they are kept in U1 Control's settings. Maximise shows the
@@ -303,6 +325,8 @@ On every U1 slice u1control also fixes the G-code. Each fix can be turned off in
   stays off and says why), Spoolman, the printer's print options, bed mesh, input shaper
   and flow calibration, the Extended Firmware's settings (web UI, camera, RFID system, Spoolman, Remote
   Screen, SSH and more) with restart Klipper, restart Moonraker and reboot, Spooler, and the connection.
+  The Extended Firmware card's texts (groups, settings, choices, descriptions and confirmations) are in Czech
+  for Czech and stay in English in every other language.
   While a print runs, firmware settings that restart Klipper or reboot the printer, Restart Klipper and
   Reboot wait until it ends ([which ones](firmware.md#firmware-settings-during-a-print)).
 
@@ -315,11 +339,48 @@ On every U1 slice u1control also fixes the G-code. Each fix can be turned off in
 
 ## Automagic and Expert
 
-<img src="../assets/diagrams/automagic-vs-expert.png" alt="Automagic does each step for you; Expert makes each step a setting">
+| Mode | What happens when you send a freshly sliced job |
+|---|---|
+| Automagic (default) | U1 Control matches the toolheads and opens print setup even when every material matches. |
+| Expert | Print setup opens by default. Turn off **Show print setup before sending** to skip it. |
 
-Automagic is the default: everything that can run by itself does, and the print pop-up only opens
-when a decision is needed. Expert turns each step into a setting. Your Expert choices are kept while
-Automagic is on. See [settings.md](settings.md) for every setting.
+U1 Control keeps your [Expert settings](settings.md) while Automagic is on.
+
+## Troubleshooting a capability collision
+
+OrcaSlicer registers plugins at startup. A collision for `U1 print setup` means that the name was
+already registered. Saved process presets refer to that exact name. Renaming the entry in a preset
+won't resolve a startup collision.
+
+1. Check **Plugins** and **U1 Control > Settings > About > Requirements** for a local wheel alongside
+   an Orca Cloud subscription, or a second download such as `u1control_any (1).whl`. Remove only a
+   confirmed extra copy in **Plugins**, restart OrcaSlicer and check the startup log.
+2. With one copy, disable the other slicing or sending plugin and restart. Confirm that the message
+   disappears. If the other plugin is Set & Send, follow the steps below before activating it again.
+3. If the collision persists, report the exact message, OrcaSlicer build, plugin versions, installation
+   sources and process entries in order. Remove user names, paths, printer addresses, serial numbers,
+   keys and tokens from log excerpts.
+
+### Using Set & Send with U1 Control
+
+[Set & Send](https://layerlab.store/pages/set-and-send) 1.0.12 registers both **U1 print setup**
+and **Check U1 connection**. One plugin must own both names. This explains the collision reported
+in [#266](https://github.com/bloodf/u1control/issues/266). The setting below is off by default.
+
+1. With Set & Send **disabled**, open the U1 Control tab. Under **Settings > Printing** turn on
+   **Use another print setup plugin** and save. The choice needs local settings storage.
+2. Quit all OrcaSlicer windows and reopen OrcaSlicer. Check that **Printing** shows external setup
+   as active. U1 Control leaves your saved presets untouched. It no longer adds the pipeline, changes
+   the printer address or handles uploads through its print bridge or printer agent.
+3. For Set & Send, use a U1 preset with a direct LAN connection and printer agents off. If your
+   preset points to the local U1 Control bridge, use a separate saved copy with the printer's own
+   address and credentials. Check **Process > Others > Slicing Pipeline Plugin** for a single
+   **U1 print setup** entry. Activate Set & Send and follow its setup instructions before sending.
+4. To go back, disable Set & Send first. Turn off **Use another print setup plugin**, save and
+   restart all windows. Check the destination printer and process preset before printing.
+
+You can still follow a print from the U1 Control tab. Sending a file for later stores it on the U1.
+U1 Control doesn't schedule a timed start with the computer off.
 
 ## Filament colours in the project
 
@@ -354,7 +415,7 @@ a toolhead card for a whole brand and material doesn't replace them, one picked 
 profiles. With Spooler installed, u1control applies Spooler's profile for the spool in each toolhead
 and steps aside while Spooler's "Keep Slots Synced" runs. Without it, u1control's own Spoolman tools
 do the job. The two plugins agree on which spool is in which toolhead and record filament use only
-once. While Spooler runs in the same OrcaSlicer, U1 Control's **Stock** tab lists Spooler's stock
+once. While Spooler runs in the same OrcaSlicer, U1 Control's **Spools** tab lists Spooler's stock
 (search, filters, low stock) and links a spool to a toolhead from there. OrcaSlicer can't hide a
 plugin's tab, so Spooler's own tab stays unless you turn its page off in the Plugins dialog. The
 details are in [spooler-contract.md](spooler-contract.md).
@@ -401,6 +462,7 @@ toolhead reports, and only if that preset is its own base:
 - **Check U1 connection**
 - **Sync U1 toolheads to project filaments:** puts the right filament profile for each toolhead into
   the project, using the RFID tag first.
+- **Set up U1 Control:** opens the setup guide (also in Settings > General > Setup guide).
 - **Apply Snapmaker Orca U1 process tuning:** asks first, then changes the process preset to Snapmaker
   Orca's U1 values. It also fixes the 0.25 mm layer height in OrcaSlicer 2.5's
   `0.18 Standard @Snapmaker U1 (0.6 nozzle)`. The preset stays unsaved until you save it.
@@ -413,7 +475,8 @@ toolhead reports, and only if that preset is its own base:
    and Linux: the small **▾** arrow next to **File** at the top left of the window, then **Plugins**).
 2. Tick **Activate** and allow the background thread when OrcaSlicer asks.
 3. Select your Snapmaker U1 printer and enter its IP address (the Wi-Fi icon next to the printer name). Without it
-   OrcaSlicer offers only **Export G-code**; in Automagic mode u1control fills it in from its own Settings.
+   OrcaSlicer offers only **Export G-code**; in Automagic mode u1control fills it in from its own Settings in a
+   preset you saved. OrcaSlicer's own U1 preset is never changed: u1control shows the address to enter instead.
 4. In Automagic mode u1control adds **U1 print setup** to your U1 process preset. Save the preset to
    keep it. In Expert mode, add it yourself under **Process > Others > Slicing Pipeline Plugin**.
 

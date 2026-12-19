@@ -19,7 +19,7 @@ import u1  # noqa: E402
 NAMES = ["Generic PETG @U1", "Polymaker PLA @U1", "Generic PLA @U1", "Generic PLA Silk @U1"]
 
 
-class PresetMatchTests(unittest.TestCase):
+class PresetMatchBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import build
@@ -50,6 +50,8 @@ class PresetMatchTests(unittest.TestCase):
         self.ns["sync_project"](self.heads, [None] * 4, {})
         return {slot: name for slot, name, _ in self.orca.filament_calls}
 
+
+class PresetMatchTests(PresetMatchBase):
     def test_picked_by_hand_without_spooler(self):
         slot = self.pla + 1
         self.assertEqual(self.applied()[slot], "Generic PLA @U1")
@@ -191,7 +193,7 @@ class PresetMatchTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.storage, filmatch.MATCHES_FILE)))
 
 
-class NoOfdTests(PresetMatchTests):
+class NoOfdTests(PresetMatchBase):
     """The Open Filament Database is gone from U1 Control: a settings file that still has ofd_enabled loads, nothing asks
     for OFD's address, and a preset an earlier version installed into its own OFD bundle and remembered still resolves."""
 
@@ -203,7 +205,7 @@ class NoOfdTests(PresetMatchTests):
         effective = self.ns["settings"].Store(path=path).effective()
         self.assertNotIn("ofd_enabled", effective)
         self.assertFalse(effective["show_preset_match"])
-        self.assertNotIn(filmatch.OFD_ORIGIN, self.ns["network_grants"](type("Cap", (), {})()))
+        self.assertFalse(any("openfilamentdatabase" in g for g in self.ns["network_grants"](type("Cap", (), {})())))
         self.assertNotIn("ofd_status", self.ns)
         self.assertNotIn("install_ofd", self.ns)
 

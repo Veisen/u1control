@@ -4,11 +4,12 @@ import { ref } from 'vue';
 export interface Line { id: number; text: string; kind: 'in' | 'out' | 'err' }
 const lines = ref<Line[]>([]);
 let next = 0;
+let host = '';   // the printer the log's lines are from
 </script>
 <script setup lang="ts">
 import { computed, nextTick, watch } from 'vue';
-import Button from 'primevue/button';
-import InputText from 'primevue/inputtext';
+import Button from '@orca-plugins/ui-foundation/src/ui/Button.vue';
+import InputText from '@orca-plugins/ui-foundation/src/ui/InputText.vue';
 import { OuiIcon, OuiPanel, OuiWidgetMaximize } from '@orca-plugins/ui-foundation/src/components';
 import { terminal } from '@orca-plugins/ui-foundation/src/icons';
 import * as bridge from '../core/bridge';
@@ -32,6 +33,12 @@ function out(text: string, kind: Line['kind'] = 'out') {
   void nextTick(() => { if (box.value) box.value.scrollTop = box.value.scrollHeight; });
 }
 function clear() { lines.value = []; }
+// Another printer in the header: a line with its name parts the earlier printer's lines from its own (U1-060).
+watch(() => s.info?.address, a => {
+  if (!a) return;
+  if (host && a !== host && lines.value.length) out(`— ${printerName.value} —`);
+  host = a;
+}, { immediate: true });
 async function send() {
   const c = cmd.value.trim();
   if (!c || sending.value) return;

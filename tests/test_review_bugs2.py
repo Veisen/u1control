@@ -67,7 +67,7 @@ class TwoWindows(unittest.TestCase):
         self.assertEqual(errors, [])
         with open(path, encoding="utf-8") as f:
             self.assertIsInstance(json.load(f), dict)
-        self.assertEqual([n for n in os.listdir(os.path.dirname(path)) if n not in ("settings.json", "settings.json.lock")], [])
+        self.assertEqual([n for n in os.listdir(os.path.dirname(path)) if n not in ("settings.json", "settings.json.lock", "settings.json.prev")], [])
 
 
 class DamagedSettings(unittest.TestCase):
@@ -149,7 +149,8 @@ class SettingsWrite(unittest.TestCase):
         with mock.patch("os.replace", held):
             with self.assertRaises(OSError):
                 s.update({"ui_theme": "dark"})
-        self.assertEqual(sorted(os.listdir(d)), ["settings.json", "settings.json.lock"])   # the lock between windows stays
+        # the lock between windows stays, and so does the copy of the last good file (U1-040)
+        self.assertEqual(sorted(os.listdir(d)), ["settings.json", "settings.json.lock", "settings.json.prev"])
         self.assertEqual(s.effective()["ui_theme"], settings.EXTRA["ui_theme"])
         self.assertEqual(settings.Store(path).effective()["host"], "10.0.0.5")
 
@@ -262,7 +263,7 @@ class ServiceInput(unittest.TestCase):
         for fps in (0, -1, math.inf, math.nan, None, "5", True):
             with self.subTest(fps=fps):
                 self.svc.set_camera_fps(fps)
-                self.assertEqual(self.svc.frame_interval, 0.2)
+                self.assertEqual(self.svc.camera.fps, 5)
 
     def test_args_that_are_not_an_object_get_an_error_reply(self):
         for args in (["M112"], "M112", 5):

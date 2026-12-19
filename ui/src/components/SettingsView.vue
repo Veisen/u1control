@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import Button from 'primevue/button';
-import InputText from 'primevue/inputtext';
-import Select from 'primevue/select';
-import SelectButton from 'primevue/selectbutton';
-import Checkbox from 'primevue/checkbox';
-import ToggleSwitch from 'primevue/toggleswitch';
+import Button from '@orca-plugins/ui-foundation/src/ui/Button.vue';
+import InputText from '@orca-plugins/ui-foundation/src/ui/InputText.vue';
+import Select from '@orca-plugins/ui-foundation/src/ui/Select.vue';
+import SelectButton from '@orca-plugins/ui-foundation/src/ui/SelectButton.vue';
+import Checkbox from '@orca-plugins/ui-foundation/src/ui/Checkbox.vue';
+import ToggleSwitch from '@orca-plugins/ui-foundation/src/ui/ToggleSwitch.vue';
 import { OuiBanner, OuiDisclosure, OuiEmpty, OuiFormRow, OuiFormSection, OuiIcon, OuiPrinterList, OuiRequirement, OuiRequirementList, OuiSettingsPages, OuiStatus, type OuiSettingsSection } from '@orca-plugins/ui-foundation/src/components';
 import { chart, circleCheck, clipboard, drop, external, grid, info, languages, plug, printer, refresh, save as saveIcon, settings as settingsIcon, shieldCheck, target, wrench, zap } from '@orca-plugins/ui-foundation/src/icons';
 import { themePref, setThemePref, type ThemePref } from '../core/theme';
@@ -15,6 +15,7 @@ import AiControl from './AiControl.vue';
 import CloudSettings from './CloudSettings.vue';
 import { message } from '../core/tracker';
 import { s, run, tracker, controlsOff, busy, printerName, targetKnown, loadRequirements, checkRequirements } from '../app/store';
+import { useSnapBack } from '../core/snapback';
 import { config, form, dirty, saving, save, discard, valueOf } from '../app/settings';
 import { ask } from '../core/dialog';
 import { t, tMaybe, langPref, setLangPref, autoLocale, fmt, clockPref, setClockPref } from '../core/i18n';
@@ -72,9 +73,17 @@ async function editPrinter(e: { id: string; name: string; address: string; api_k
 const ADDRESS = /^(https?:\/\/)?(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?(\/[a-z0-9._~%\/-]*)?$/i;
 const validAddress = (a: string) => { const m = ADDRESS.exec(a.trim().replace(/^"|"$/g, '')); return !!m && (!m[4] || (+m[4] >= 1 && +m[4] <= 65535)) && (!!m[1] || !(m[5] ?? '').replace(/\//g, '')); };
 const checkAddress = (e: { address: string }) => (validAddress(e.address) ? undefined : t('conn.addressBad'));
-const autos = computed(() => config.value?.automations ?? []);
+const externalActive = computed(() => config.value?.external_setup_active === true);
+const externalSaved = computed(() => config.value?.settings.external_print_setup === true);
+const externalSetup = computed(() => externalActive.value || externalSaved.value);
+const autos = computed(() => (config.value?.automations ?? []).filter(a => !externalSetup.value || a.key !== 'auto_add_pipeline'));
 const autoLabel = (a: Automation) => tMaybe(`auto.${a.key}`, a.label);
 const choiceLabel = (v: unknown) => (typeof v === 'boolean' ? t(v ? 'mode.on' : 'mode.off') : tMaybe(`choice.${v}`, String(v)));
+// The multiACE preflight's spool choices: shown and used in both modes, beside its switch (not Automagic steps).
+const MULTIACE = [
+  { key: 'multiace_select', label: 'auto.multiace_select', hint: 'autohelp.multiace_select', choices: ['auto', 'on_mismatch', 'manual'] },
+  { key: 'multiace_tolerance', label: 'auto.multiace_tolerance', hint: 'autohelp.multiace_tolerance', choices: ['exact', 'near', 'material'] },
+] as const;
 const setDraft = (k: string, v: unknown) => { form.draft = { ...form.draft, [k]: v }; };
 const showKey = ref(false);
 const smInfo = computed(() => s.spoolsError || (s.spoolsLoaded
@@ -85,8 +94,10 @@ const PREFS = ['bed_level', 'flow_calibrate', 'time_lapse_camera', 'auto_refill'
 const CAMERA = ['spaghetti_detect', 'bed_check'];   // shown only when the printer has DEFECT_DETECTION_CONFIG
 const prefs = computed(() => Object.entries(s.status?.options ?? {}).filter(([k]) => k !== 'unload_when_done' && (!CAMERA.includes(k) || (s.status?.features ?? []).includes(k))));
 const prefLabel = (k: string) => (PREFS.includes(k) ? t(`pref.${k}` as any) : k);
+const prefSwitches = useSnapBack();
 async function setPref(k: string, v: boolean) {
-  await run({ key: `pref:${k}`, label: t('act.prefs'), cmd: 'preferences', args: { prefs: { [k]: v } }, okText: t('ok.prefs') });
+  const r = await run({ key: `pref:${k}`, label: t('act.prefs'), cmd: 'preferences', args: { prefs: { [k]: v } }, okText: t('ok.prefs') });
+  if (!r.ok) prefSwitches.snap();
 }
 
 const CAL = [{ kind: 'bed_mesh', label: 'cal.bed_mesh', help: 'cal.meshHelp', icon: grid }, { kind: 'input_shaper', label: 'cal.input_shaper', help: 'cal.shaperHelp', icon: chart },
@@ -101,7 +112,7 @@ async function calibrate(kind: string, name: string) {
 // When the toolhead choice (U1 print setup) runs and when its pop-up opens: a print sent without asking is easy to
 // mistake for a broken setup.
 const pipe = computed(() => config.value?.pipeline ?? null);
-// print_dialog is on/off (it was auto/always/never before 0.18): on opens the print setup for every print.
+// Current hosts send a boolean. Before 0.18 they sent auto/always/never.
 const dialogRule = computed(() => { const v = config.value?.settings.print_dialog; return tMaybe(`ps.dialog.${v === true ? 'always' : v === false ? 'never' : v}`, ''); });
 const modeOptions = computed(() => [{ value: 'automagic', label: t('mode.automagic'), icon: zap }, { value: 'expert', label: t('mode.expert'), icon: wrench }]);
 const themeOptions = computed(() => (['auto', 'light', 'dark'] as const).map(value => ({ value, label: t(`theme.${value}`) })));
@@ -239,9 +250,19 @@ function onEnter(e: KeyboardEvent) { if (e.target instanceof HTMLInputElement &&
           <ToggleSwitch input-id="multiace-preflight-toggle" :model-value="!!valueOf('multiace_preflight')" data-test="multiace-preflight-enable"
                         @update:model-value="setDraft('multiace_preflight', $event)" />
         </OuiFormRow>
+        <OuiFormRow v-for="m in MULTIACE" :key="m.key" :label="t(m.label)" :hint="t(m.hint)" :for="`auto-${m.key}`">
+          <Select :label-id="`auto-${m.key}`" :model-value="valueOf(m.key)" :options="m.choices.map(c => ({ value: c, label: choiceLabel(c) }))"
+                  option-label="label" option-value="value" :aria-label="t(m.label)" :data-test="m.key" @update:model-value="setDraft(m.key, $event)" />
+        </OuiFormRow>
       </OuiFormSection>
       <OuiFormSection v-if="config" id="print-setup" :icon="printer" :title="t('ps.title')" :aria-label="t('ps.title')" data-test="print-setup">
-        <div class="oui-stack u1-pad">
+        <OuiFormRow v-if="config.external_setup_active != null && !deviceTab" :label="t('ps.external')" :hint="t('ps.externalHelp')" for="external-setup">
+          <ToggleSwitch input-id="external-setup" :model-value="valueOf('external_print_setup') === true" data-test="external-setup"
+                        @update:model-value="setDraft('external_print_setup', $event)" />
+        </OuiFormRow>
+        <OuiBanner v-if="externalSetup" show role="note" :tone="externalSaved !== externalActive ? 'warn' : 'info'"
+                   :title="t(externalSaved !== externalActive ? 'ps.restart' : 'ps.externalOn')" data-test="external-setup-status" />
+        <div v-else class="oui-stack u1-pad">
           <OuiBanner :show="!!pipe && !pipe.on" role="note" tone="warn" :title="t('ps.off', { preset: pipe?.preset ?? '' })" data-test="ps-off"
                      dismissible :dismiss-key="`ps-off:${pipe?.preset ?? ''}`" :close-label="t('common.close')">
             {{ config.settings.auto_add_pipeline ? t('ps.offAuto') : t('ps.offManual') }}</OuiBanner>
@@ -258,7 +279,7 @@ function onEnter(e: KeyboardEvent) { if (e.target instanceof HTMLInputElement &&
 
       <OuiFormSection id="options" :icon="clipboard" :title="t('prefs.title')" :aria-label="t('prefs.title')" :description="t('prefs.help')">
         <OuiFormRow v-for="[k, v] in prefs" :key="k" :label="prefLabel(k)" :for="`pref-${k}`">
-          <ToggleSwitch :input-id="`pref-${k}`" :model-value="!!v" :disabled="!!controlsOff || busy || tracker.isBusy(`pref:${k}`)"
+          <ToggleSwitch :key="prefSwitches.key.value" :input-id="`pref-${k}`" :model-value="!!v" :disabled="!!controlsOff || busy || tracker.isBusy(`pref:${k}`)"
                         :aria-describedby="why" :data-pref="k" @update:model-value="setPref(k, $event)" />
         </OuiFormRow>
         <p v-if="!prefs.length" class="oui-muted u1-pad">{{ t('prefs.none') }}</p>
@@ -283,6 +304,9 @@ function onEnter(e: KeyboardEvent) { if (e.target instanceof HTMLInputElement &&
       <OuiFormRow :label="t('match.show')" for="match-show" :hint="t('match.showHelp')">
         <ToggleSwitch input-id="match-show" :model-value="valueOf('show_preset_match') !== false" data-test="match-show"
                       @update:model-value="setDraft('show_preset_match', $event)" /></OuiFormRow>
+      <OuiFormRow :label="t('auto.spoolman_mirror_location')" :hint="t('autohelp.spoolman_mirror_location')" for="sm-mirror-location">
+        <ToggleSwitch input-id="sm-mirror-location" :model-value="valueOf('spoolman_mirror_location') === true" data-test="sm-mirror-location"
+                      @update:model-value="setDraft('spoolman_mirror_location', $event)" /></OuiFormRow>
       <OuiFormRow :label="t('sm.refresh')" :hint="t('sm.refreshHelp')">
         <Select :model-value="s.refreshS" :options="REFRESH" option-label="label" option-value="value" :aria-label="t('sm.refresh')" data-test="sm-refresh"
                 @update:model-value="setRefresh($event as number)" />

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 export { launch, workers } from '@orca-plugins/ui-foundation/testing/chrome.mjs';   // one browser per run, at most 4 on the machine
 
-export const CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src data:";
+export const CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src blob:; connect-src 'none'; font-src data:";
 
 // The page is a shell whose loader asks for the app's script and styles ({type: "__asset", name, part}): the mock
 // answers from the built files in the plugin's parts (plugin.ASSET_PART characters, the whole text's sha256).
@@ -71,7 +71,7 @@ const qa = (sel, root = document) => [...root.querySelectorAll(sel)];
 const byTest = name => document.querySelector('[data-test="' + name + '"]');
 const text = el => (el ? el.textContent.replace(/\\s+/g, ' ').trim() : '');
 const btn = (label, root = document) => qa('button', root).find(b => text(b) === label || b.getAttribute('aria-label') === label);
-const dialogEl = () => document.querySelector('.p-dialog');
+const dialogEl = () => document.querySelector('.oui-dialog');
 const dialogOpen = () => !!dialogEl();
 // Settings show one section at a time (OuiSettings tabs): acting on a field in another section opens its tab first, as a user would.
 async function reveal(el) { const sec = el && el.closest && el.closest('.oui-settings-body [hidden]'); if (!sec) return;

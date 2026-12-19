@@ -14,13 +14,14 @@ import time
 import u1
 from i18n import tr
 from moonraker import REACH_REASONS, Moonraker, PrinterError
-from service import CAMERA_KEEPALIVE, EXT_CAMERA, NO_CACHE, STOCK_CAMERA
+from service import CAMERA_KEEPALIVE, EXT_CAMERA, NO_CACHE, STOCK_CAMERA, PrintRuns, cancel_confirmed
 
 TIMEOUT = 3.0            # s per request: an answer later than this is an offline card, not a slow tab
 MAX_WORKERS = 8
 
-_lock = threading.Lock()   # guards the four maps below (pool threads of one summary, and act())
+_lock = threading.Lock()   # guards the maps below (pool threads of one summary, and act())
 _clients = {}      # (host, api_key) -> Moonraker: keeps the port each printer answered on
+_runs = PrintRuns()  # Standalone calls. The plugin shares observations with the dashboard.
 _estimates = {}    # (host, file name) -> the slicer's estimated_time of the print running now (None: the file has none)
 _cameras = {}      # host -> "extended" | "stock": the picture path that answered last
 _keepalive = {}    # host -> time.monotonic() of the last camera.start_monitor
@@ -112,7 +113,7 @@ def _heater(value):
     return {"temp": value.get("temp"), "target": value.get("target")} if isinstance(value, dict) else None
 
 
-def printer_status(printer, active, camera, factory=Moonraker, allowed=lambda host: True):
+def printer_status(printer, active, camera, factory=Moonraker, allowed=lambda host: True, runs=_runs):
     """One card: {host, name, active, online, error, state, filename, progress (0..1), left (s), nozzle, bed, image,
     permission}. permission: OrcaSlicer doesn't let the plugin reach the printer yet; it is not asked (a background
     poll must not raise its dialog), the page offers Allow."""
@@ -120,49 +121,84 @@ def printer_status(printer, active, camera, factory=Moonraker, allowed=lambda ho
     card = {"host": host, "name": printer.get("name") or "", "active": active, "online": False, "error": "",
             "state": "offline", "filename": "", "progress": None, "left": None, "nozzle": None, "bed": None, "image": None,
             "permission": False}
+    key = (host, printer.get("api_key") or "")
     if not allowed(host):
+        runs.observe(key, None)
         card["permission"] = True
         return card
-    try:
-        client = _client(host, printer.get("api_key") or "", factory)
+    try:   # PermissionError, PrinterError, OSError, a bad answer: this card is offline, the rest go on
+        client = _client(*key, factory)
         view = u1.summarize(client.query(u1.STATUS_OBJECTS))
-    except Exception as e:   # PermissionError, PrinterError, OSError, a bad answer: this card is offline, the rest go on
+        busy = u1.is_busy(view["state"])
+        if busy:
+            view["estimated_time"] = _estimate(client, host, view["filename"])
+        else:
+            _forget_estimates(host)
+        heads = view.get("extruders") or []
+        head = next((h for h in heads if h.get("active")), heads[0] if heads else None)
+        found = dict(online=True, state=view["state"], filename=view["filename"] if busy else "",
+                     progress=view["progress"], left=u1.time_left(view) if busy else None,
+                     nozzle=_heater(head), bed=_heater(view.get("bed")))
+        if camera:
+            found["image"] = _picture(client, host)
+    except Exception as e:
+        runs.observe(key, None)
         card["error"] = str(e) if isinstance(e, (PrinterError, PermissionError)) else tr(REACH_REASONS["failed"])
         return card
-    if u1.is_busy(view["state"]):
-        view["estimated_time"] = _estimate(client, host, view["filename"])
-    else:
-        _forget_estimates(host)
-    heads = view.get("extruders") or []
-    head = next((h for h in heads if h.get("active")), heads[0] if heads else None)
-    card.update(online=True, state=view["state"], filename=view["filename"] if u1.is_busy(view["state"]) else "",
-                progress=view["progress"], left=u1.time_left(view) if u1.is_busy(view["state"]) else None,
-                nozzle=_heater(head), bed=_heater(view.get("bed")))
-    if camera:
-        card["image"] = _picture(client, host)
+    with _lock:
+        if _clients.get(key) is client:
+            found["job_id"] = runs.observe(key, view, fleet=True)
+    card.update(found)
     return card
 
 
-def summary(printers, active_host, camera=False, factory=Moonraker, same=lambda a, b: a == b, allowed=lambda host: True):
+def _prune(printers, runs):
+    """Forget the clients (with their API keys), estimates and camera choices of printers no longer saved."""
+    hosts = {p["host"] for p in printers}
+    connections = {(p["host"], p.get("api_key") or "") for p in printers}
+    with _lock:
+        for key in _clients.keys() - connections:
+            del _clients[key]
+            runs.observe(key, None)
+        for key in [k for k in _estimates if k[0] not in hosts]:
+            del _estimates[key]
+        for name in (_cameras, _keepalive):
+            for host in [h for h in name if h not in hosts]:
+                del name[host]
+        _start_failed.intersection_update(hosts)
+
+
+def summary(printers, active_host, camera=False, factory=Moonraker, same=lambda a, b: a == b,
+            allowed=lambda host: True, *, runs=_runs):
     """Every printer's card, in the given order, asked at once; a printer not `allowed` is not asked."""
+    _prune(printers, runs)
     if not printers:
         return []
     workers = min(MAX_WORKERS, len(printers))
     with concurrent.futures.ThreadPoolExecutor(workers, thread_name_prefix="u1control-fleet") as pool:
-        jobs = [pool.submit(printer_status, p, same(p["host"], active_host), camera, factory, allowed) for p in printers]
+        jobs = [pool.submit(printer_status, p, same(p["host"], active_host), camera, factory, allowed, runs)
+                for p in printers]
         return [j.result() for j in jobs]
 
 
 ACTIONS = ("pause", "resume", "cancel")
 
 
-def act(printers, host, action, factory=Moonraker, same=lambda a, b: a == b):
+def act(printers, host, action, factory=Moonraker, same=lambda a, b: a == b, *, job=None, runs=_runs):
     """Pause, resume or cancel the print on the printer at `host`, which must be one of `printers` (no other host)."""
     if action not in ACTIONS:
         raise ValueError(tr("unknown command %s") % action)
     printer = next((p for p in printers if same(p["host"], host)), None)
     if printer is None:
         raise ValueError(tr("that printer is not in the list"))
-    client = _client(printer["host"], printer.get("api_key") or "", factory)
-    getattr(client, action)()
+    key = (printer["host"], printer.get("api_key") or "")
+    client = _client(*key, factory)
+    if action == "cancel":
+        def latest(consume=None):
+            with _lock:
+                return runs.latest(key, consume, fleet=True) if _clients.get(key) is client else None
+
+        cancel_confirmed(client, job, latest)
+    else:
+        getattr(client, action)()
     return {"host": printer["host"], "action": action}

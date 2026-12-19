@@ -4,6 +4,7 @@ with "Use" leaves Snapmaker Cloud (#14); another window's sign-in to the other r
 account's U1 whatever the preset says (#22); an account file unreadable at start is read once it can be (#29).
 Fakes only: no printer, no Snapmaker, no AWS."""
 
+import hashlib
 import json
 import os
 import sys
@@ -19,10 +20,11 @@ import snapid  # noqa: E402
 import test_snapcloud  # noqa: E402
 from test_snapid import ACCESS, REFRESH  # noqa: E402
 
-CHOSEN = {"sn": "U1SN0001", "id": "42", "name": "Shop"}
+CHOSEN = {"sn": "U1SN0001", "id": "42", "name": "Shop",
+          "owner": hashlib.sha256(b"global\nme@example.com").hexdigest()}
 
 
-class PluginR4(test_snapcloud.AccountPluginTests):
+class PluginR4(test_snapcloud.AccountPluginBase):
     def test_13_the_chosen_u1s_session_is_there_right_after_a_sign_in(self):
         self.store.update({"snapmaker_cloud": True, "cloud_printer": CHOSEN})
         self._sign_in()
@@ -63,7 +65,7 @@ class PluginR4(test_snapcloud.AccountPluginTests):
         with self.assertRaises(ValueError) as e:
             self.ns["_selected_u1"]()
         self.assertIn("Signed out of Snapmaker", str(e.exception))
-        self.store.update({"cloud_printer": {}})   # none chosen: Snapmaker Orca's read-only connection, as the tab
+        self.store.update({"cloud_printer": {}, "snapmaker_gateway": True})   # explicit read-only fallback
         self.assertIs(type(self.ns["_selected_u1"]()), self.ns["snapcloud"].Gateway)
 
     def test_20_no_status_thread_cloud_session_or_callback_after_unload(self):
@@ -84,11 +86,6 @@ class PluginR4(test_snapcloud.AccountPluginTests):
         conn = self.orca.printer_agent.PrinterConnectionParams(dev_id="u1", host="127.0.0.1:8766") \
             if hasattr(self, "orca") else type("P", (), {"dev_id": "u1", "host": "127.0.0.1:8766"})()
         self.assertNotEqual(agent.connect_printer(conn), self.ns["OK"])
-
-
-for _name in dir(test_snapcloud.AccountPluginTests):   # only this round's tests here, not the parent's again
-    if _name.startswith("test") and not _name.startswith(("test_13", "test_14", "test_16", "test_20", "test_22")):
-        setattr(PluginR4, _name, None)
 
 
 @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX file modes")

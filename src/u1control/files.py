@@ -3,13 +3,17 @@
 Mixed into service.Service, which provides _client() and _require_idle(). Free of the `orca` module."""
 
 import base64
+import hashlib
+import json
 import os
 import posixpath
 import re
 
 import locks
+import u1
 from moonraker import DownloadTooLarge, PrinterError
 from i18n import tr
+from usage import job_key
 
 GCODE_ROOT = "gcodes"
 FOLDER_NAME_RE = re.compile(r"^[\w .-]{1,64}\Z")
@@ -29,26 +33,58 @@ PICTURE_EXTS = (".jpg", ".jpeg")
 COVER_SUFFIX = "_cover"            # '<video>_cover.jpg' is a video's cover, '<video>.jpg' its last frame
 COVER_MAX = 1024 * 1024            # bytes: a cover is 30-45 kB; a bigger picture is never sent to the page
 STAMP_RE = re.compile(r"^(.+)_\d{14}$")   # '<print name>_<YYYYMMDDHHMMSS>'
+UNKNOWN_JOB = "Could not check the active print. Try again when the U1 reports its status."
+FILE_CHANGED = "The file changed or is unavailable. Refresh Files and select it again."
 
 
 class FilesMixin:
 
+    def _read_directory(self, path, **options):
+        """Single-printer hosts use a fixed generation. Service checks its selection across the read."""
+        return 0, self._client().directory(path, **options)
+
+    def _file_listing(self, path, **options):
+        """A failed lookup cannot establish that a name is free or unique."""
+        gen, listing = self._read_directory(path, **options)
+        if not isinstance(listing, dict) or any(not isinstance(listing.get(k, []), list) for k in ("files", "dirs")):
+            raise PrinterError(tr(FILE_CHANGED))
+        return gen, listing
+
     def cmd_files(self, path=GCODE_ROOT):
         path = _safe_path(path)
-        listing = self._client().directory(path)
+        gen, listing = self._file_listing(path)
         dirs = [{"name": d["dirname"], "modified": d.get("modified"), "size": d.get("size")}
                 for d in _entries(listing, "dirs", "dirname")]
         files = []
         for f in _entries(listing, "files", "filename"):
             name = f["filename"]
-            thumbs = [t for t in (f.get("thumbnails") or []) if isinstance(t, dict) and t.get("relative_path")]
-            best = max(thumbs, key=lambda t: (t.get("width") or 0) * (t.get("height") or 0), default=None)
             files.append({"name": name, "size": f.get("size"), "modified": f.get("modified"),
                           "time": f.get("estimated_time"), "weight": f.get("filament_weight_total"),
-                          "thumb": best["relative_path"] if best else None})
+                          "thumb": _best_thumb(f), "revision": _file_revision(path, f, gen)})
         return {"path": path, "dirs": sorted(dirs, key=lambda d: d["name"].lower()),
                 "files": sorted(files, key=lambda f: -(_number(f["modified"]) or 0)),
                 "disk": listing.get("disk_usage")}
+
+    def cmd_file_revision(self, path):
+        """Re-read the selected path. Print again has no open Files list to take this from."""
+        return self._file_selection(_safe_path(path))[0]
+
+    def _file_selection(self, path):
+        if "/" in path:
+            folder, name = path.rsplit("/", 1)
+            gen, listing = self._file_listing(folder)
+            if not any(d["dirname"] == name for d in _entries(listing, "dirs", "dirname")):
+                matches = [f for f in _entries(listing, "files", "filename") if f["filename"] == name]
+                if len(matches) == 1:
+                    return _file_revision(folder, matches[0], gen), listing
+        raise PrinterError(tr(FILE_CHANGED))
+
+    def _check_file(self, path, revision):
+        if revision is not None:
+            current, listing = self._file_selection(path)
+            if current != revision:
+                raise PrinterError(tr(FILE_CHANGED))
+            return listing
 
     def cmd_thumbnail(self, path, thumb=None):
         """thumb: the relative_path the file listing gave (saves a metadata request); else looked up."""
@@ -56,11 +92,9 @@ class FilesMixin:
         rel = path[len(GCODE_ROOT) + 1:]
         folder = rel.rsplit("/", 1)[0] + "/" if "/" in rel else ""
         if thumb is None:
-            meta = self._client().metadata(rel)
-            thumbs = sorted(meta.get("thumbnails") or [], key=lambda t: -((t.get("width") or 0) * (t.get("height") or 0)))
-            if not thumbs:
+            thumb = _best_thumb(self._client().metadata(rel))
+            if thumb is None:
                 return None
-            thumb = thumbs[0]["relative_path"]
         thumb = str(thumb)
         if not THUMB_RE.match(thumb) or ".." in thumb.split("/"):
             raise ValueError(tr("bad thumbnail path"))
@@ -68,13 +102,42 @@ class FilesMixin:
         mime = "image/jpeg" if data[:3] == b"\xff\xd8\xff" else "image/png"
         return "data:%s;base64,%s" % (mime, base64.b64encode(data).decode())
 
-    def cmd_delete(self, path, is_dir=False):
+    def cmd_delete(self, path, is_dir=False, revision=None):
         path = _safe_path(path)
         if "/" not in path:
             raise ValueError(tr("refusing to delete a file root"))
+        self._check_file(path, revision)
+        self._protect_print(path)
         if is_dir:
             return self._client().delete_directory(path, force=True)
         return self._client().delete_file(path)
+
+    def _protect_print(self, *paths):
+        """Check just before each write, including a forced directory delete. A paused file is still in use."""
+        if not paths[0].startswith(GCODE_ROOT + "/"):
+            return
+        status = self._client().query({"print_stats": ["state", "filename"]})
+        stats = status.get("print_stats") if isinstance(status, dict) else None
+        state = stats.get("state") if isinstance(stats, dict) else None
+        state = state.strip().lower() if isinstance(state, str) else ""
+        if state in ("", "unknown"):
+            raise PrinterError(tr(UNKNOWN_JOB))
+        if not u1.is_busy(state):
+            return
+        filename = stats.get("filename")
+        if not isinstance(filename, str) or not filename.strip():
+            raise PrinterError(tr(UNKNOWN_JOB))
+        # Moonraker normally reports a path relative to gcodes. Also accept the root prefix and full paths.
+        name = posixpath.normpath(filename.strip().replace("\\", "/"))
+        job = job_key(name)
+        if name.startswith("/") and "/gcodes/" in name.lower():
+            job = name.lower().split("/gcodes/", 1)[1]
+        if not job or job in (".", "..") or job.startswith("../"):
+            raise PrinterError(tr(UNKNOWN_JOB))
+        for path in paths:
+            key = job_key(path)
+            if job == key or job.startswith(key + "/"):
+                raise PrinterError(tr("The file %s is in use. Wait for the print to finish before changing it or its folders.") % posixpath.basename(name))
 
     def cmd_mkdir(self, path):
         path = _safe_path(path)
@@ -96,7 +159,7 @@ class FilesMixin:
                 todo.append(here + "/" + d["dirname"])
         return sorted(out[:limit], key=str.lower)
 
-    def cmd_move(self, path, folder):
+    def cmd_move(self, path, folder, revision=None):
         """Move a file or folder into another folder of the same root (keeps its name)."""
         path, folder = _safe_path(path), _safe_path(folder)
         if "/" not in path:
@@ -108,11 +171,13 @@ class FilesMixin:
         dest = folder + "/" + path.rsplit("/", 1)[-1]
         if dest == path:
             return {"path": path}
+        self._check_file(path, revision)
         self._refuse_taken(folder, path.rsplit("/", 1)[-1])
+        self._protect_print(path, dest)
         self._client().move(path, dest)
         return {"path": dest}
 
-    def cmd_rename(self, path, name):
+    def cmd_rename(self, path, name, revision=None):
         """Rename a file or folder where it is. Refused: a name the folder already has (Moonraker's move would
         replace it), separators or characters Windows can't keep, a hidden name, and a print file losing its G-code
         extension (the printer only lists and prints those)."""
@@ -126,7 +191,9 @@ class FilesMixin:
                              "/ \\ : * ? \" < > | or control characters") % NAME_MAX)
         if name == old:
             return {"path": path}
-        files, dirs = self._names(folder)
+        # Check source and destination in the same snapshot. A later names-only read can see a replacement.
+        listing = self._check_file(path, revision)
+        files, dirs = self._names(folder, listing)
         if old not in files and old not in dirs:
             raise ValueError(tr("%s is no longer in %s; nothing was renamed") % (old, folder))
         if name in files or name in dirs:
@@ -135,12 +202,14 @@ class FilesMixin:
                 and not name.lower().endswith(GCODE_EXTS):
             raise ValueError(tr("a print file keeps a G-code extension (.gcode, .gco or .g)"))
         dest = folder + "/" + name
+        self._protect_print(path, dest)
         self._client().move(path, dest)
         return {"path": dest}
 
-    def _names(self, folder):
+    def _names(self, folder, listing=None):
         """(file names, folder names) in a printer folder."""
-        listing = self._client().directory(folder, extended=False)
+        if listing is None:
+            _, listing = self._file_listing(folder, extended=False)
         return ({e["filename"] for e in _entries(listing, "files", "filename")},
                 {e["dirname"] for e in _entries(listing, "dirs", "dirname")})
 
@@ -261,7 +330,22 @@ def _entries(listing, kind, key):
     """The listing's entries of one kind with a usable, visible name (a malformed entry is skipped)."""
     raw = listing.get(kind) if isinstance(listing, dict) else None
     return [e for e in raw if isinstance(e, dict) and isinstance(e.get(key), str) and e[key]
-            and not e[key].startswith(".")] if isinstance(raw, list) else []
+            and not e[key].startswith(".") and "/" not in e[key] and "\x00" not in e[key]] if isinstance(raw, list) else []
+
+
+def _file_revision(folder, row, gen):
+    """Bind the displayed facts to this path and printer selection."""
+    facts = [gen, folder, row["filename"], row.get("size"), row.get("modified"), row.get("estimated_time"),
+             row.get("filament_weight_total"), _best_thumb(row), row.get("uuid"), row.get("sha256")]
+    return hashlib.sha256(json.dumps(facts, separators=(",", ":")).encode()).hexdigest()
+
+
+def _best_thumb(meta):
+    """The relative_path of the largest picture in a file's metadata, or None; odd entries are skipped."""
+    found = meta.get("thumbnails") if isinstance(meta, dict) else None
+    thumbs = [t for t in found if isinstance(t, dict) and t.get("relative_path")] if isinstance(found, list) else []
+    best = max(thumbs, key=lambda t: (_number(t.get("width")) or 0) * (_number(t.get("height")) or 0), default=None)
+    return best["relative_path"] if best else None
 
 
 def _number(value):
@@ -347,7 +431,8 @@ def _new_file(folder, name):
 
 def _safe_path(path, roots=FILE_ROOTS):
     """Normalize a Moonraker path under one of roots; reject traversal."""
-    path = str(path or "").strip().strip("/")
+    # A trailing space is part of the printer's file or folder name. Stripping it can target a sibling.
+    path = str(path or "").strip("/")
     parts = [p for p in path.split("/") if p not in ("", ".")]
     if not parts or parts[0] not in roots or ".." in parts:
         raise ValueError(tr("bad path %r") % path)

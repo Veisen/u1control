@@ -3,6 +3,16 @@ the U1 is "tiskárna", so it takes feminine forms ("U1 je zaneprázdněná"). Pl
 Machine-assisted; a native speaker's review is welcome."""
 
 CS = {
+    "The U1 print bridge needs plain G-code. Turn off “Use 3MF instead of G-code” in the printer preset and send again.": "Tisková brána U1 potřebuje čistý G-code. Vypni v profilu tiskárny volbu „Použít 3MF místo G-code“ a pošli znovu.",
+    "The active print changed or could not be verified. Nothing was cancelled.": "Probíhající tisk se změnil nebo ho nelze ověřit. Nic se nezrušilo.",
+    "T%d changed. Check the spool, nozzle and pressure advance before saving again.": "Údaje T%d se změnily. Před dalším uložením zkontroluj cívku, trysku a předstih tlaku.",
+    "The file changed or is unavailable. Refresh Files and select it again.": "Soubor se změnil nebo není dostupný. Obnov seznam souborů a vyber ho znovu.",
+    "U1 Control uploads are off for external print setup. Use a direct LAN preset with printer agents off.": "Při externím nastavení tisku je odesílání přes U1 Control vypnuté. Použij profil s přímým připojením k síti LAN a vypni agenty tiskárny.",
+    "Could not check the active print. Try again when the U1 reports its status.": "Probíhající tisk se nepodařilo ověřit. Až U1 ohlásí svůj stav, zkus to znovu.",
+    "The file %s is in use. Wait for the print to finish before changing it or its folders.": "Soubor %s se právě používá. Před změnou souboru nebo jeho složek počkej na dokončení tisku.",
+    "The toolhead map changed or is unavailable. Check it before printing again.": "Mapa tiskových hlav se změnila nebo není k dispozici. Před dalším tiskem ji zkontroluj.",
+    'the U1 holds the toolhead map %s from an earlier print setup; print again and confirm it, or restart the U1 to clear it': 'U1 má mapu tiskových hlav %s z dřívějšího nastavení tisku; tiskni znovu a potvrď ji, nebo restartuj U1, aby se vymazala',
+    '%s is now at %s': '%s je teď na %s',
     "the U1 still holds a toolhead map from a print that didn't start; restart the U1 (or start and cancel any print on it), then print again": 'U1 má stále mapu tiskových hlav z tisku, který nezačal; restartuj U1 (nebo na ní spusť a zruš libovolný tisk) a pak tiskni znovu',
     "another service answers at Spoolman's address": 'na adrese Spoolmanu odpovídá jiná služba',
     "Spoolman's address wasn't found on the network": 'adresa Spoolmanu nebyla v síti nalezena',
@@ -33,6 +43,7 @@ CS = {
     "no G-code for plate %s in %s": "žádný G-code pro desku %s v %s",
     "plate %s in %s is too large": "deska %s v %s je příliš velká",
     "this G-code was not sliced for a Snapmaker U1": "tento G-code nebyl slicován pro Snapmaker U1",
+    "the G-code selects the mixed (virtual) filament %s, which no U1 toolhead holds; slice it again so OrcaSlicer resolves it to its physical filaments": "G-code vybírá smíšený (virtuální) filament %s, který nemá žádná hlava U1; slicujte znovu, aby ho OrcaSlicer rozložil na fyzické filamenty",
     "%s. Pick other slots in the print dialog, or load the filament.": "%s. Vyber v dialogu tisku jiné sloty, nebo zaveď filament.",
     "the U1 is busy (%s); wait for it to finish first": "U1 je zaneprázdněná (%s); nejprve počkej, až skončí",
     "the U1 is busy; wait for it to finish first": "U1 je zaneprázdněná; nejprve počkej, až skončí",
@@ -75,9 +86,6 @@ CS = {
     "OrcaSlicer didn't let U1 Control read Snapmaker Orca's connection. Restart OrcaSlicer and allow it.": "OrcaSlicer nedovolil U1 Control číst připojení Snapmaker Orca. Restartujte OrcaSlicer a povolte to.",
     "Connected to %s": "Připojeno k %s",
     "Snapmaker Cloud (experimental)": "Snapmaker Cloud (experimentální)",
-    "See the U1 selected in Snapmaker Orca through Snapmaker Cloud, also away from your network. Read-only: status, temperatures, progress, time left and toolheads.": "Zobrazí U1 vybranou v Snapmaker Orca přes Snapmaker Cloud, i mimo vaši síť. Jen pro čtení: stav, teploty, průběh, zbývající čas a hlavy.",
-    "Use Snapmaker Orca's connection": "Použít připojení Snapmaker Orca",
-    "Snapmaker Orca must be open on this computer and signed in. Printer controls stay off, and U1 Control never sees or keeps your Snapmaker sign-in.": "Snapmaker Orca musí být na tomto počítači otevřený a přihlášený. Ovládání tiskárny zůstává vypnuté a U1 Control nikdy nevidí ani neukládá vaše přihlášení Snapmaker.",
     "Settings not saved: %s can't be read. Check its permissions and try again.": "Nastavení nebylo uloženo: %s nelze přečíst. Zkontrolujte oprávnění souboru a zkuste to znovu.",
     "AI control was not changed": "ovládání AI nebylo změněno",
     "the printer list was not saved: it is not a valid list of printers": "seznam tiskáren nebyl uložen: není to platný seznam tiskáren",
@@ -152,7 +160,6 @@ CS = {
     "the printer sent a broken answer (%s)": "tiskárna poslala poškozenou odpověď (%s)",
     "download incomplete: %d of %s bytes": "stahování neúplné: %d z %s bajtů",
     "waiting for your answer to OrcaSlicer's network permission for %s": 'čekám na tvou odpověď na dotaz OrcaSliceru na síťové oprávnění pro %s',
-    "websocket calls need plain http": "volání websocket vyžadují prosté http",
     "printer refused the websocket": "tiskárna odmítla websocket",
     "bad websocket handshake": "neplatný handshake websocketu",
     "websocket closed": "websocket uzavřen",
@@ -253,7 +260,14 @@ CS = {
     "To send to any of your U1s from OrcaSlicer, save a copy of the U1 printer preset and select it: U1 Control leaves OrcaSlicer's own presets as they are": 'Aby šlo z OrcaSliceru posílat na kteroukoli z tvých U1, ulož kopii profilu tiskárny U1 a vyber ji: U1 Control vlastní profily OrcaSliceru nemění',
     'the U1 picked in the print setup is no longer in Settings > Printers; send again': 'U1 vybraná v přípravě tisku už není v Nastavení > Tiskárny; pošli znovu',
     "%s is busy (%s): the file is sent and nothing is started; print it from Files when it is free": "%s je zaneprázdněná (%s): soubor je odeslaný a nic se nespustilo; vytiskni ho ze Souborů, až bude volná",
-    '%s did not answer; check that it is on, then send again': '%s neodpověděla; zkontroluj, že je zapnutá, a pošli znovu',
+    "U1 chosen for this upload": "U1 vybraná pro toto odeslání",
+    "The file was not sent.": "Soubor nebyl odeslán.",
+    "The upload was refused. No print start was requested.": "Nahrání souboru bylo odmítnuto. Požadavek na spuštění tisku nebyl odeslán.",
+    "The file may have arrived. No print start was requested. Check Files on this U1. If in doubt, do not resend the file.": "Soubor mohl dorazit. Požadavek na spuštění tisku nebyl odeslán. Na této U1 zkontroluj Soubory. V případě pochybností soubor znovu neposílej.",
+    "The U1 confirmed receipt of the file.": "U1 potvrdila přijetí souboru.",
+    "File delivery was not confirmed.": "Přijetí souboru nebylo potvrzeno.",
+    "%s The start request was refused. Check this U1's status.": "%s Požadavek na spuštění tisku byl odmítnut. Zkontroluj stav této U1.",
+    "%s The print start was not confirmed. Printing may already be in progress. Check this U1's status. If in doubt, do not repeat the request.": "%s Spuštění tisku nebylo potvrzeno. Tisk už možná probíhá. Zkontroluj stav této U1. V případě pochybností požadavek neopakuj.",
     "Settings not saved: another OrcaSlicer window is saving them. Try again.": "Nastavení nebylo uloženo: jiné okno OrcaSlicer ho právě ukládá. Zkus to znovu.",
     '%s is busy (%s): OrcaSlicer sends the file now. If you chose Print, the printer decides whether it starts it; check Files when it is free': '%s je zaneprázdněná (%s): OrcaSlicer teď soubor posílá. Pokud jsi zvolil Tisk, tiskárna sama rozhodne, zda ho spustí; zkontroluj Soubory, až bude volná',
     'another OrcaSlicer window keeps it': 'drží ho jiné okno OrcaSlicer',
@@ -266,6 +280,9 @@ CS = {
     "the U1 at %s asks for a login: type its API key (Moonraker's API key) and try again": "U1 na %s vyžaduje přihlášení: zadej její klíč API (klíč API Moonrakeru) a zkus to znovu",
     'the device at %s is not a Snapmaker U1': 'zařízení na %s není Snapmaker U1',
     "%s now sends to the U1's new network address; save the preset to keep it": '%s teď posílá na novou síťovou adresu U1; ulož profil, aby to zůstalo',
+    "The U1 of %s moved: click the Wi-Fi icon next to the printer and enter %s": "U1 z %s změnila adresu: klikni na ikonu Wi-Fi vedle tiskárny a zadej %s",
+    "Allow the request OrcaSlicer shows, then send again": "Povol požadavek, který OrcaSlicer zobrazí, a pak pošli znovu",
+    "The spools linked to %s were not moved to %s (%s): link them again on the toolhead cards": "Cívky propojené s %s nebyly přesunuty na %s (%s): propoj je znovu na kartách hlav",
     "Set up U1 Control": "Nastavit U1 Control",
     "Welcome": "Vítej",
     "U1 Control runs your Snapmaker U1 from OrcaSlicer over your local network: its status, camera, toolheads and files, and Print and Send from OrcaSlicer.": "U1 Control ovládá tvou Snapmaker U1 z OrcaSliceru přes místní síť: stav, kameru, hlavy a soubory a Tisk a odeslání z OrcaSliceru.",
@@ -326,7 +343,14 @@ CS = {
     'multiACE preflight': 'Příprava multiACE',
     'Prepare multiACE jobs automatically (experimental)': 'Připravuj úlohy multiACE automaticky (experimentální)',
     'Off by default. Supports head and multi modes. Requires multiACE 1.94+ with the return-only API.': 'Ve výchozím stavu vypnuto. Funguje v režimech head a multi. Vyžaduje multiACE 1.94+ s API, které jen vrací soubor.',
-    "Print prepares then starts; Send uploads the file as sliced. multiACE prepares the file through its return-only API. No printer-provided code runs in U1 Control. No U1 Control G-code edits are applied. Spool selection and colour tolerance are in Expert mode.": 'Tisk připraví a pak spustí; Odeslat nahraje soubor beze změn po slicování. multiACE připraví soubor přes API, které pouze vrací výsledek. U1 Control nespouští kód dodaný tiskárnou. Žádné úpravy G-code z U1 Control se nepoužijí. Výběr cívek a tolerance barvy jsou v režimu Expert.',
+    "Print prepares then starts; Send uploads the file as sliced. multiACE prepares the file through its return-only API. No printer-provided code runs in U1 Control. No U1 Control G-code edits are applied.": 'Tisk připraví a pak spustí; Odeslat nahraje soubor beze změn po slicování. multiACE připraví soubor přes API, které pouze vrací výsledek. U1 Control nespouští kód dodaný tiskárnou. Žádné úpravy G-code z U1 Control se nepoužijí.',
+    "%s was busy during the print setup, so its toolhead map was not sent: the file is on the U1 and nothing was started; print it from Files": "%s byla během nastavení tisku zaneprázdněná, takže mapa hlav nebyla odeslána: soubor je na U1 a nic nebylo spuštěno; vytiskněte ho ze Souborů",
+    "another program uses port %d, so U1 Control's print bridge can't start and Print and Send can't reach the U1; close that program, then restart OrcaSlicer": "port %d používá jiný program, takže tiskový most U1 Control nemůže začít a Tisk a Odeslat nedosáhnou na U1; zavřete ten program a pak OrcaSlicer restartujte",
+    'no answer from the printer in time; it may still be doing it. Check its state before trying again': 'tiskárna neodpověděla včas; možná to stále provádí. Než to zkusíš znovu, zkontroluj její stav',
+    'U1 Control: %s was sent again while the earlier copy prints; the running print is booked with its own filament use, the new copy is not tracked.': 'U1 Control: %s byl odeslán znovu, zatímco se tiskne dřívější kopie; probíhající tisk se zaúčtuje s vlastní spotřebou filamentu, nová kopie se nesleduje.',
+    'U1 Control: a Spoolman or print ledger step failed (%s); the printer status goes on.': 'U1 Control: krok Spoolmanu nebo záznamu tisků selhal (%s); stav tiskárny běží dál.',
+    'state %r': 'stav %r',
+    'This is a copy prepared for one multiACE print; send the job again from OrcaSlicer': 'Toto je kopie připravená pro jeden tisk s multiACE; odešli úlohu znovu z OrcaSliceru',
 }
 
 # Extended Firmware "Firmware Config" page: the firmware sends its groups, settings and options in English; these
@@ -417,3 +441,12 @@ FIRMWARE = {
     "Bypass Thermistor": "Přemostit termistor",
     "Bypass MCU (Disconnected)": "Přemostit MCU (odpojeno)",
 }
+
+CS.update({   # scheduled start (print setup)
+    "the scheduled start isn't valid; nothing was sent":
+        "naplánovaný start není platný; nic nebylo odesláno",
+    "a scheduled start doesn't work with multiACE; choose Print now. Nothing was sent":
+        "naplánovaný start s multiACE nefunguje; zvolte Tisknout hned. Nic nebylo odesláno",
+    "this G-code already holds a scheduled start; slice it again to choose when it starts. Nothing was sent":
+        "tento G-code už má naplánovaný start; slicujte znovu a zvolte, kdy má začít. Nic nebylo odesláno",
+})

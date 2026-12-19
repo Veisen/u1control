@@ -1,16 +1,250 @@
 # Changelog
 
-## [Unreleased]
+## [0.42.0] - 2026-12-18
+
+### Added
+- Live camera at up to 30 fps with Extended Firmware: the page plays the camera's H.264 video itself, at the rate the
+  firmware is set to. For 30 fps choose `1080p30` under Settings > Printer > Firmware. Where the video can't
+  play, you get the firmware's MJPEG stream, then single pictures. No ffmpeg is needed and OrcaSlicer asks for no
+  new permission.
+- The camera frame rate setting offers 30 fps again. It limits single pictures and MJPEG, not the video. The official
+  firmware still renews its camera picture only about once a second, whatever you choose.
+
+### Changed
+- The camera no longer slows to 2 pictures a second while nothing prints, and it runs apart from the status updates.
+- The internal camera's resolution can be changed during a print: it restarts only the camera service.
+- OrcaSlicer's Device tab shows Extended Firmware's camera as a moving MJPEG stream instead of single pictures.
+
+## [0.41.0] - 2026-12-16
+
+### Changed
+- The page now uses shared UI (`@orca-plugins/ui-foundation`) 6.0.0, built on Tailwind CSS 4 and Reka UI in place
+  of PrimeVue. OrcaSlicer's web view must be **Chrome 111, Safari 16.4 or newer**.
+
+### Fixed
+- Use Snapmaker Cloud with Snapmaker Orca closed. The separate read-only view now needs an explicit opt-in.
+  Choose your U1 once after upgrading to bind it to your account and region. The plugin blocks stale uploads
+  and stops a cloud print setup that would send to a LAN preset. It checks storage addresses before transfer.
+- Cloud transfers and print commands keep the printer and sign-in you selected. If another window
+  changes the connection, choose the printer again. After signing in again, repeat print setup for queued jobs.
+- Set & Send 1.0.12 and U1 Control register two identical names (#266). Under Settings > Printing,
+  you can hand both to the other plugin. Save and restart all windows before activating it.
+- A pending automatic setup change now checks the selected process and setup choice before writing.
+- Switching printers stops a batch before the next file move or deletion. Print and Print again ask
+  you to review a changed toolhead map before proceeding. Replaced files and time-lapses get fresh previews.
+- Files protects a printing or paused job and its parent folders from deletion, moves and renames.
+  You can still download the active file and manage other files.
+- Switching printers clears pending spool reads, link changes and preset suggestions. A late response
+  can no longer undo a newer choice or leave the new printer waiting.
+- Printer search keeps a typed API key only for the same visible connection prompt. Screen readers
+  identify each action by printer and address. Edits made while saving settings stay in the form.
+
+### Added
+- Scheduled start in print setup: **Print now**, **At date & time** or **After delay**, up to 72 hours. It turns
+  off active heaters and writes the wait into the G-code, so this computer can be turned off and stock firmware is
+  enough; nothing heats or homes before it ends, and you can cancel any time
+  ([#266](https://github.com/bloodf/u1control/issues/266)).
+- Confirmed stock-firmware filament deductions provide local receipts to compatible Spooler versions
+  for Statistics without a second weight change ([#270](https://github.com/bloodf/u1control/issues/270)).
+
+### Documentation
+- Clarified when print setup opens and [how to check for a capability collision](docs/features.md#troubleshooting-a-capability-collision)
+  without changing saved process presets ([#266](https://github.com/bloodf/u1control/issues/266)).
+
+## [0.40.0] - 2026-12-14
+
+**Please test**
+- With Spooler installed: open the Spools tab. It shows Spooler's stock with its low-stock and use-first marks, and
+  in a second OrcaSlicer window it no longer says Spooler runs "in another window". Link a spool to a toolhead in U1
+  Control: Spooler's tab shows the change at once.
+- Print through Snapmaker Cloud: a normal print still starts; if the U1 can't fetch the file, the upload fails within
+  about 20 s with the U1's reason instead of waiting 15 minutes.
+- Settings > Connection & Spoolman: the "Mirror loaded spools to Spoolman location" switch works in Automagic too.
+- Files > Print on a U1 that still holds a toolhead map from an earlier print setup: the question shows the map.
+- Rename the printer in Settings: its spools' Spoolman locations follow the new name.
+- Several OrcaSlicer windows with several saved U1s: Print works from the second window too.
+
+### Changed
+- Shared UI (ui-foundation) 5.27.0; the bundled filament matcher no longer carries the unused Open Filament
+  Database client (U1-078).
+- **`profile_overrides` is documented as what it is: imported into `matches.json` once.** To pin a preset, use
+  **Change** on the toolhead card (docs/settings.md, README, README.pt-BR; Fable review U1-022).
+- **Docs match the product.** SECURITY.md, the README privacy text and the Orca Cloud description now say what the
+  opt-in Snapmaker Cloud mode contacts, and list the print bridge, printer search, Snapmaker Orca's local helper and
+  the AI assistant operations. README, features, settings and architecture docs use the page's current menu names,
+  and describe the Printers tab, the setup guide, all print options and every setting. The Portuguese README has
+  caught up with the English one (Fable review U1-018, U1-021, U1-065, U1-066, U1-073, U1-074). CONTRIBUTING, the release notes and the image
+  manifest no longer carry stale statements (U1-092, U1-094). German, Spanish and Portuguese texts use one register
+  and one word per thing (U1-067).
+- **Every Python file in the plugin stays under Orca Cloud's 150 kB review limit.** `plugin.py` is split into
+  `plugin.py`, `plugin_bridge.py` (print bridge and print setup), `plugin_agent.py` (printer agent) and
+  `plugin_scripts.py` (scripts, Spooler reads, preset matches), and the multiACE texts left `i18n_text.py` for
+  `i18n_text_multiace.py`. Same behaviour; the build and the tests now refuse any module over 150 kB (U1-003).
+- **Snapmaker Cloud: a fetch the U1 gave up on is no longer taken for a finished upload.** Print through the cloud
+  waited for the U1's download status to leave "downloading", so a fetch that failed half-way, with an older file of
+  the same name on the U1, reported success and printed the old file. The upload now counts as done only when the U1
+  says so or the file was written again; the U1's own failure notice ends the wait at once with its reason, and a U1
+  that stopped without a notice is given up on after 20 s instead of 15 minutes (U1-002, U1-006).
+- **Snapmaker Cloud: connection failures are said in your language.** The broker's and the network's errors (no
+  internet, no answer, a refused or failed secure login) are short translated reasons; the raw text goes to the log
+  only, and the log names the broker, not the printer (U1-051).
+- **Snapmaker Cloud: smaller fixes.** Signed out with no Snapmaker Orca around, the chip points at the sign-in below
+  (U1-019); Snapmaker Orca's connection file is asked for at load only while no account is signed in (U1-053); a
+  topic map in the broker login is used (U1-054); OrcaSlicer shows upload progress during the cloud upload, and an
+  answer asking for a multi-part upload says so plainly (U1-055); a damaged expiry in the account file renews the
+  sign-in instead of failing every call (U1-088); the local Snapmaker Orca connection follows no redirect, storage
+  addresses are cut out of the U1's error text, and the log no longer carries the serial number in a topic (U1-089).
+- **Release workflow: the code that builds and tests the wheel no longer holds the release rights.** A read-only
+  `build` job runs npm, the tests and the wheel build; a separate `publish` job downloads the wheel, checks
+  `SHA256SUMS`, attests, attaches it to the release and posts it to Orca Cloud, running no npm, Node or Chrome. The
+  GitHub token is set only on the steps that call `gh`. Every GitHub Action is pinned by commit, and Renovate keeps
+  the pins current (it now also handles action updates alone; Dependabot is gone) (U1-020, U1-096).
+- **CI, the release workflow and the local validation check every generated file after the page build**, not only
+  the page: the vendored foundation modules and images may not drift either (U1-076).
+- **Privacy check** also looks for Windows home paths, private keys, GitHub and JWT-like tokens and MAC addresses;
+  given a commit range (`sh scripts/check-privacy.sh origin/main..HEAD`, as the Privacy workflow does) it reads the
+  commit messages too and lists the binary files the range adds or changes for a look by hand (U1-057).
+- The mesh entry names the ui-foundation version the plugin is built with; the page build writes it (U1-092).
+- Ten unused Python texts are gone, and a test keeps every text in use (U1-091).
+- Tests: none reaches the network beyond this machine (a guard fails any test that tries), no test runs twice, and
+  the Device tab test that waited 106 s takes a few (U1-075, U1-095). The bug form lists Snapmaker Cloud, multiACE,
+  several printers / print bridge, printer agent and AI assistants (U1-096).
+
+- **Release: a GitHub release becomes "latest" only after its wheel is attached and Orca Cloud took it**, and a re-run
+  of a publish that already reached Orca Cloud sends nothing again. Releases are created as pre-releases
+  (docs/release.md; U1-077). The release checklist asks for the manual three-OS CI run when a release touches paths,
+  locks, sockets or permissions (U1-024) and for the PrimeUI licence renewal before August 2027 (U1-090).
+- **Settings > Printing: the print setup note says it is added again after OrcaSlicer's Discard** (U1-029).
+- **Spooler contract: how peers compare printer addresses** (host and port when both give a port, else host only;
+  several printers on one host publish their ports), as Spooler #215 does.
+- **docs/roadmap.md lists the follow-ups chosen for later** (U1-011, U1-026, U1-064, U1-068, U1-072).
+
+### Fixed
+- **OrcaSlicer's own U1 printer preset with no address now gets a notice with the address to type.** U1 Control
+  still never changes a system preset, but it no longer stays silent while Print is greyed out, and the setup guide's
+  Print and Send row is no longer green for it (Fable review U1-008).
+- **Changing Settings > Printer name moves the spools' Spoolman links**, as renaming a saved printer does. When the
+  move fails (Spoolman away), either way, a notice says to link the spools again instead of only a log line (U1-028).
+- **Print setup and the preset address are offered again after OrcaSlicer's Discard.** A written change is planned
+  again on the next preset selection; only a failed write is not retried in the session (U1-029).
+- **Expert mode no longer rewrites the printer preset when a U1 moves to a new address**: a notice gives the new
+  address instead, as for a preset without one (U1-030).
+- **A U1 known only from its printer preset joins the saved printers** (named after the preset) before the preset
+  is pointed at the print bridge, so the print setup still offers it (U1-032).
+- **The first cloud Print or Send while OrcaSlicer asks for the storage host says what to do**: "Allow the request
+  OrcaSlicer shows, then send again" (U1-052).
+- **Sliced G-code no longer carries the printer's address or the cloud U1's serial number.** The bridge's route line
+  now holds an opaque id (an HMAC of the address under the bridge key) that the bridge resolves against the saved
+  printers and the chosen cloud U1; an unknown id is refused as an unknown address was. Files made by earlier
+  versions still route (U1-056).
+- **Spoolman location mirror: its own switch in Settings > Connection & Spoolman, used in both modes.** It was an
+  Expert-only automation, so in Automagic it never ran; a choice made earlier in Expert mode is kept (U1-021).
+- **Spoolman location mirror: the first synchronization is retried when Spoolman does not answer at first** (still
+  starting, asleep), instead of waiting for the next toolhead change (U1-045).
+- **Several printers: a removed or renamed printer's spools no longer show as linked on every printer left.** With
+  two or more known printers, only the plain names "U1" and "Snapmaker U1" link a spool to any of them (U1-011).
+- **Files > Print and Print again: a toolhead map the U1 still holds from an earlier print setup is shown in the
+  question** ("T1→T3, T3→T1") and the print starts only on that confirmed map, never silently (U1-039).
+- **A saved printer that follows its serial number to a new address is always said** ("Garage is now at
+  10.0.0.8"), also when the search ran from the setup guide or Print and Send (U1-044).
+- **AI assistants: a camera picture needs AI control Pause and cancel or Full**, not Off. The picture comes back in
+  the reply and is saved in `~/Downloads/u1control` only with `save: true` (U1-049).
+- **Edit and print setup's Heads settings show and keep a head's filament type that is not one of the 14 offered**
+  (PPS, PA-GF, a third-party tag's name) (U1-062).
+- **Printer screen: the remote says it needs a mouse or touch** (U1-069). The features guide says the Extended
+  Firmware card's texts stay in English except in Czech (U1-068).
+- **Spooler's stock and link changes work again with both plugins on the plugin mesh.** U1 Control now reads
+  Spooler's stock (low-stock and use-first marks included) and its Spoolman from Spooler's mesh entry, so the Spools
+  tab no longer falls back to its own read, a second OrcaSlicer window no longer says Spooler runs "in another
+  window", and Spooler sees a bind or unbind made in U1 Control at once. The joint tests now run against Spooler
+  v0.42.0 and with both plugins on the mesh (U1-001, U1-004, U1-005).
+- **Extended Firmware location mirror: manual Spoolman locations survive unrelated toolhead changes.** Changing the
+  spool in one head no longer rewrites the location of a spool that stayed in another head, so a location you edited
+  by hand stays. Duplicate spool ids on several heads are left alone instead of alternating, incomplete printer
+  reports are not read as unloads, and retries after a Spoolman outage stay bounded and never undo a later manual
+  edit (follow-up to GitHub #253, #254).
+- **multiACE preflight: spool selection and colour tolerance now apply in Automagic mode.** They were Expert
+  settings, so Automagic always used Auto and Exact even with the preflight turned on. Both now sit under the
+  preflight switch in Settings > Printing and are used in both modes; a choice made earlier in Expert mode is kept
+  (GitHub #259, thanks @Veisen).
+- **Settings: a switch saved on its own keeps what is typed elsewhere.** Turning Snapmaker Cloud on or choosing its
+  printer no longer resets an unsaved Spoolman address, printer name or automation draft (U1-013).
+- **Switches and selects show the printer's value again when a change fails or is cancelled**: the light, printer
+  options, AI assistant level, Snapmaker Cloud switch and printer, and the spool in Print setup > Heads settings
+  (U1-014).
+- **Print setup: Escape closes the "More settings" menu without cancelling the print setup** (U1-015).
+- **Printers tab: a poll that fails after cards were shown says the cards are not updating, and since when** (U1-058).
+- **Files: Print, its menu item and opening a file (double-click, Enter) follow one rule**: off while the U1 is busy,
+  unreachable or read-only through Snapmaker Cloud, and opening a file then asks nothing (U1-059).
+- **Dashboard: switching printers closes the several-heads picker and drops speed, cover and fan drafts**; the
+  console marks where the other printer's lines start, only heads that can still go are sent, and the confirmation
+  names the printer (U1-060).
+- **"Finishes" and "last seen" times show the date when it is not today** (U1-061).
+- **Extended Firmware card reads the settings again after Apply or an action**; a failed Apply shows the value in
+  force again (U1-063).
+- **Small page fixes**: the bed mesh is read again only after a mesh was probed or for another printer, a typed fan
+  speed is kept within 0-100 %, the printer's input pattern is checked by the printer only, the Snapmaker Cloud
+  fallback texts are translated, an e-mail address with "$" shows as typed, and the signed-out Snapmaker Cloud chip
+  is neutral, not a warning (U1-093, U1-089, U1-019).
+- **A second OrcaSlicer window prints through the first window's bridge.** It no longer says the bridge is not
+  running and to restart OrcaSlicer; when another program holds port 8766 it says so (U1-007).
+- **A second Print of the same G-code sends the toolhead map and print options again.** The U1 clears them when a
+  print ends; the print setup now notes what it sent and sends it again on a second pass, never into a running
+  print (U1-012).
+- **A bridged Print stays stored when the U1 was busy at print setup.** If the U1 frees up before the upload, the job
+  is not started on the U1's own map; print it from Files (U1-026).
+- **The setup guide never sends the old API key to another printer.** Picking a different address clears the key,
+  or uses the saved printer's own (U1-027).
+- **Editing a saved printer's address moves the printer preset too** (U1-031).
+- **multiACE switched on or off while the print setup is open** now changes the map the print uses, and the window
+  is told even without saved printers (U1-033).
+- **The bridge's multiACE work copy goes to the jobs folder,** which is cleaned at load (U1-034).
+- **"Sync U1 toolheads to project filaments" says "Couldn't update the project filaments"** instead of a raw error
+  (U1-035).
+- **Resetting a remembered preset no longer creates a `spooler` folder** when Spooler is not installed (U1-048).
+- **The multiACE preflight hint no longer says its settings are in Expert mode** (U1-071).
+- **The deferred multiACE print setup no longer fails when another window holds the settings** (U1-079).
+- **A refused printer-agent connect stops the previous printer's status updates** (U1-080).
+- **A linked user preset that can't be read is read again** instead of being remembered as unreadable (U1-081).
+- **U1 Control follows OrcaSlicer 2.5.3's language** (`app_info()["language"]`; ORG-001).
+- **A printer saved as `ip:7125` (or that first answered on :7125) keeps its Extended camera, remote screen and
+  Firmware tab.** Those pages are asked on the U1's web server (port 80), and a port the plugin settled on is tried
+  again from the start once it stops answering (U1-009).
+- **Pause, Resume and Cancel wait up to 60 s for the printer's macro** instead of 5 s (3 s from the Printers tab);
+  when no answer comes, the message says the printer may still be doing it (U1-010).
+- **The print ledger's lock is let go when the plugin unloads**, so a fresh load in the same OrcaSlicer can book
+  prints again (U1-016).
+- **multiACE preflight skips empty or unlabelled slots** instead of refusing every print, and compares colours on
+  their first six hex digits, so an `#RRGGBBAA` project colour passes (U1-017).
+- **One oddly shaped field in the printer's status no longer turns the tab "offline"**; a failing Spoolman follow,
+  location mirror or ledger step is a notice and the status goes on (U1-036). The Device tab status takes a layer or
+  multiACE number that is not a finite number as 0 (U1-084).
+- **A dropped connection during a screen tap, swipe or Firmware setting gives the usual translated reason**, not
+  urllib's own text (U1-037).
+- **Printers tab: one printer's odd file metadata gives one offline card**, the others still show (U1-038); printers
+  removed from the list are forgotten (client, API key, camera choice) (U1-085).
+- **Settings survive a power cut during a save**: the file is on disk before it replaces the old one, and the last
+  good file is kept as `settings.json.prev` and read when the live one is damaged (U1-040).
+- **Saved printer addresses are checked when the list is saved** (an entry that is not an address is left out and
+  logged), and `ip`, `ip:80` and `ip:7125` count as one printer (U1-041).
+- **Automatic spool follow also runs when Spoolman is reached through the printer's Moonraker** (U1-042).
+- **Sending a file again while its earlier copy prints keeps the running print's record**: it is booked with its own
+  filament use, and the new copy is not tracked (a notice says so) (U1-046).
+- **Printing a staged multiACE copy again says what it is** ("send the job again from OrcaSlicer") instead of
+  claiming the slots changed (U1-047).
+- Small fixes: backslashes and `#` are replaced in Spoolman names sent to Klipper (U1-082); the log keeps each
+  repeating failure quiet even when two alternate (U1-083); the peer window's state detail is translated (U1-085);
+  odd thumbnail metadata no longer fails a Files folder listing (U1-086).
 
 ## [0.39.1] - 2026-12-12
 
 **Please test**
-- Extended Firmware with Spoolman: turn on Settings > Automations > "Mirror loaded spools to Spoolman location
-  (Extended Firmware)", then scan a spool into a head or change it on the touchscreen. Spoolman shows that spool at
+- Extended Firmware with Spoolman: switch Settings > General > Mode to Expert, then turn on "Mirror loaded spools to Spoolman location
+  (Extended Firmware)" there (it is an Expert setting; Automagic keeps it off), then scan a spool into a head or change it on the touchscreen. Spoolman shows that spool at
   "<printer name> T<n>", the spool that left the head loses that location, and a spool you moved by hand stays put.
 
 ### Added
-- **Extended Firmware: mirror loaded spools to Spoolman's location** (Settings > Automations, off by default). Each
+- **Extended Firmware: mirror loaded spools to Spoolman's location** (an Expert setting in Settings > General > Mode, off by default). Each
   toolhead's spool, as the printer reports it, also becomes the spool's Spoolman location `"<printer name> T<n>"`,
   so Spoolman shows where a spool is. It follows every change, including RFID/NFC scans and the touchscreen, and
   clears a location only while it still names that head. The printer's own link stays the one u1control uses;

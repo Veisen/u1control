@@ -3,22 +3,22 @@
 // written with the Dashboard's own commands (set_filament, bind_spool, unbind_spool) through the U1 Control tab's
 // service. The plugin re-reads the toolheads after each change, so the mapping above follows.
 import { onMounted, reactive, ref } from 'vue';
-import Button from 'primevue/button';
-import InputText from 'primevue/inputtext';
-import Select from 'primevue/select';
+import Button from '@orca-plugins/ui-foundation/src/ui/Button.vue';
+import InputText from '@orca-plugins/ui-foundation/src/ui/InputText.vue';
+import Select from '@orca-plugins/ui-foundation/src/ui/Select.vue';
 import { OuiSpool } from '@orca-plugins/ui-foundation/src/components';
 import { spoolFraction } from '../core/spool-level';
 import * as bridge from '../core/bridge';
 import { ask } from '../core/dialog';
+import { useSnapBack } from '../core/snapback';
 import { t } from '../core/i18n';
 import { spoolName } from '../core/spool-name';
-import type { SetupHead } from '../core/logic';
+import { typeOptions, type SetupHead } from '../core/logic';
 
 interface Spool { id: number; vendor: string; name: string; material: string; colour?: string | null; colours?: string[]; remaining?: number | null; initial?: number | null }
 const props = defineProps<{ heads: SetupHead[]; tags?: boolean[]; disabled: boolean }>();
 // Tagged as on the Dashboard (HeadCard.vue): an official spool or one whose RFID tag the head read.
 const tagged = (i: number) => !!(props.heads[i]?.official || props.tags?.[i]);
-const TYPES = ['PLA', 'PLA+', 'PLA-CF', 'PETG', 'PETG-CF', 'PCTG', 'ABS', 'ASA', 'TPU', 'PA', 'PA-CF', 'PC', 'PVA', 'HIPS'];
 
 const forms = reactive(props.heads.map(h => ({ vendor: h.vendor || 'Generic', type: h.type || 'PLA', colour: h.colour || '#ffffff' })));
 const spools = ref<Spool[]>([]);
@@ -46,7 +46,13 @@ async function save(i: number) {
     say(i, false, t('setup.headSaved', { n: i + 1 }));
   } catch (e) { say(i, false, String((e as Error).message ?? e), true); }
 }
+const spoolPick = useSnapBack();
+// A cancelled or failed link shows the bound spool again, never the one picked (U1-014).
 async function link(i: number, id: number) {
+  await linkNow(i, id);
+  if ((bindings.value[String(i)] ?? 0) !== id) spoolPick.snap();
+}
+async function linkNow(i: number, id: number) {
   const n = i + 1, force = tagged(i);
   if (id && !await ask({ title: t('act.bind', { n }), text: force ? t('confirm.bind.force', { n, spool: spoolName(spools.value, id, t('usage.spool')) }) : t('confirm.bind.text', { n, spool: spoolName(spools.value, id, t('usage.spool')) }),
     yes: t('confirm.bind.yes', { n }), no: t('common.goBack'), danger: force })) return;
@@ -72,10 +78,10 @@ const spoolOptions = () => [{ id: 0, label: t('setup.noSpool') }, ...spools.valu
       <span class="hs-name"><span class="oui-slot-badge oui-num" :data-tool="i + 1">T{{ i + 1 }}</span></span>
       <label class="oui-sr" :for="`hs-v-${i}`">{{ t('edit.vendor') }}</label>
       <InputText :id="`hs-v-${i}`" v-model="forms[i].vendor" size="small" class="hs-vendor" :placeholder="t('edit.vendor')" :disabled="disabled" />
-      <Select v-model="forms[i].type" :options="TYPES" size="small" :aria-label="t('edit.type') + ' T' + (i + 1)" :disabled="disabled" />
+      <Select v-model="forms[i].type" :options="typeOptions(heads[i]?.type)" size="small" :aria-label="t('edit.type') + ' T' + (i + 1)" :disabled="disabled" />
       <input v-model="forms[i].colour" type="color" class="hs-colour" :aria-label="t('edit.colour') + ' T' + (i + 1)" :disabled="disabled">
       <Button type="submit" size="small" severity="secondary" :label="t('common.save')" :loading="status[i]?.busy" :disabled="disabled" />
-      <Select v-if="spools.length" :model-value="bindings[String(i)] ?? 0" :options="spoolOptions()" option-label="label" option-value="id" size="small" class="hs-spool"
+      <Select v-if="spools.length" :key="spoolPick.key.value" :model-value="bindings[String(i)] ?? 0" :options="spoolOptions()" option-label="label" option-value="id" size="small" class="hs-spool"
               :aria-label="t('setup.spoolFor', { n: i + 1 })" :disabled="disabled || status[i]?.busy" @update:model-value="v => link(i, v)">
         <template #option="{ option }"><span class="hs-opt"><OuiSpool v-if="option.sp" :color="option.sp.colour" :colors="option.sp.colours" :fraction="spoolFraction(option.sp.remaining, option.sp.initial)" :size="24" />{{ option.label }}</span></template>
       </Select>

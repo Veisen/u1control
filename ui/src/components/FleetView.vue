@@ -5,17 +5,16 @@
 // cards from five printers on, and Pause, Resume and Cancel (asked first) on each printing card, as on the Dashboard.
 // Nothing here moves or heats.
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import Button from 'primevue/button';
-import { OuiEmpty, OuiFleet, OuiIcon, OuiPageHeader, OuiPanel, type OuiFleetPrinter, type OuiState } from '@orca-plugins/ui-foundation/src/components';
+import Button from '@orca-plugins/ui-foundation/src/ui/Button.vue';
+import { OuiBanner, OuiEmpty, OuiFleet, OuiIcon, OuiPageHeader, OuiPanel, type OuiFleetPrinter, type OuiState } from '@orca-plugins/ui-foundation/src/components';
 import { pause as pauseIcon, play, x } from '@orca-plugins/ui-foundation/src/icons';
 import * as bridge from '../core/bridge';
 import { Tracker } from '../core/tracker';
-import { ask } from '../core/dialog';
-import { s } from '../app/store';
+import { confirmCancel, s } from '../app/store';
 import { fmt, t, tMaybe } from '../core/i18n';
 
 interface Heater { temp?: number | null; target?: number | null }
-interface Card { host: string; name: string; active: boolean; online: boolean; error: string; state: string; filename: string;
+interface Card { host: string; name: string; active: boolean; online: boolean; error: string; state: string; filename: string; job_id?: string;
   progress: number | null; left: number | null; nozzle: Heater | null; bed: Heater | null; image: string | null;
   /** OrcaSlicer doesn't let the plugin reach it yet: not asked, Allow asks (OrcaSlicer's dialog). */ permission?: boolean }
 
@@ -24,6 +23,7 @@ const DENSE_FROM = 5;
 const ANSWER_MS = 20000;
 const cards = ref<Card[] | null>(null);
 const failed = ref('');
+const lastOk = ref<number | null>(null);   // unix s of the last good poll, for the stale notice
 const shown = computed(() => s.tab === 'fleet' && !s.hidden);
 
 let timer: number | undefined;
@@ -40,6 +40,7 @@ async function load(): Promise<void> {
     const was = new Map((cards.value ?? []).map(c => [c.host, c.image]));
     cards.value = camera ? next : next.map(c => ({ ...c, image: c.online ? was.get(c.host) ?? null : null }));
     failed.value = '';
+    lastOk.value = Date.now() / 1000;
   } catch (e) {
     failed.value = e instanceof bridge.NoAnswer ? t('fleet.noAnswer') : String((e as Error)?.message ?? e);
   } finally {
@@ -80,7 +81,7 @@ const labels = computed(() => ({ open: t('fleet.open'), inUse: t('fleet.inUse'),
 // Pause, Resume and Cancel on any listed printer: the Dashboard's tracker rules (one at a time per printer and action,
 // an unanswered one is said, never retried); the plugin refuses a host that isn't in the header's list.
 const actions = new Tracker((action, args) => (action === 'allow' ? bridge.request({ type: 'fleet_allow', host: args.host })
-  : bridge.request({ type: 'fleet_action', host: args.host, action })), (key, params) => t(key, params));
+  : bridge.request({ type: 'fleet_action', host: args.host, action, job: args.job })), (key, params) => t(key, params));
 const LABEL = { pause: 'act.pause', resume: 'act.resume', cancel: 'act.cancel' } as const;
 const OK = { pause: 'ok.pause', resume: 'ok.resume', cancel: 'ok.cancel' } as const;
 const busy = (p: OuiFleetPrinter, a: keyof typeof LABEL) => actions.isBusy(a + ' ' + p.id);
@@ -90,9 +91,10 @@ async function allow(p: OuiFleetPrinter): Promise<void> {
   if (done.ok) { tick = 0; void load(); }
 }
 async function act(p: OuiFleetPrinter, action: keyof typeof LABEL): Promise<void> {
-  if (action === 'cancel' && !await ask({ title: t('confirm.cancel.title'), text: t('confirm.cancel.text', { printer: p.name }),
-    yes: t('confirm.cancel.yes'), no: t('confirm.cancel.no'), danger: true })) return;
-  const done = await actions.run({ key: action + ' ' + p.id, label: `${p.name}: ${t(LABEL[action])}`, cmd: action, args: { host: p.id },
+  const job = action === 'cancel' ? await confirmCancel(p.name, () => !shown.value || failed.value ? null :
+    cards.value?.find(c => c.host === p.id && c.name === p.name && c.online)) : undefined;
+  if (action === 'cancel' && !job) return;
+  const done = await actions.run({ key: action + ' ' + p.id, label: `${p.name}: ${t(LABEL[action])}`, cmd: action, args: { host: p.id, job },
     okText: `${p.name}: ${t(OK[action])}`, timeoutMs: 15000 });
   if (done.ok) void load();
 }
@@ -107,6 +109,10 @@ function open(host: string): void {
     <OuiPageHeader :title="t('nav.fleet')" />
     <div id="u1-banner-fleet" />
   </div>
+  <!-- A failed poll after cards were shown: they stay, marked as not updating (U1-058). -->
+  <OuiBanner :show="!!failed && printers.length > 0" tone="warn" :title="t('fleet.stale', { age: fmt.ago(lastOk, s.now / 1000) })" data-test="fleet-stale">
+    {{ failed }}
+  </OuiBanner>
   <OuiFleet v-if="printers.length" :printers="printers" :labels="labels" summary sort :dense="printers.length >= DENSE_FROM" @open="open">
     <template #actions="{ printer: p }">
       <Button v-if="needsAllow(p)" size="small" severity="secondary" :label="t('fleet.allow')" :aria-label="t('fleet.allowFor', { name: p.name })"

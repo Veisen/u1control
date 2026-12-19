@@ -236,6 +236,45 @@ test('loadSpools: a read that answers after the printer changed is ignored', asy
   assert.deepEqual(s.spools, []);
 });
 
+test('loadSpools: each connection reads once even while a previous read is pending', async () => {
+  answers.spools = 'hang';
+  await store.hello();
+  answers.hello = { result: info({ generation: 4 }) };
+  await store.hello();
+  assert.deepEqual(sent('spools').map(x => x.gen), [3, 4]);
+  const [a, b] = sent('spools');
+  deliver({ type: 'reply', id: a.id, error: 'stale printer' });
+  await flush();
+  assert.equal(await store.loadSpools(false), true);
+  assert.equal(sent('spools').length, 2, 'the stale reply did not release the current lock');
+  assert.equal(s.spoolsError, '');
+  deliver({ type: 'reply', id: b.id, ...spoolsAnswer() });
+  await flush();
+  assert.deepEqual(s.bindings, { 0: 5 });
+});
+
+for (const ok of [true, false]) test(`relink: a stale ${ok ? 'success' : 'refusal'} cannot finish another printer's assignment`, async () => {
+  await store.hello(); await flush();
+  let previous!: (v: { ok: boolean; result?: unknown }) => void;
+  const a = store.relink(1, 13, () => new Promise(r => { previous = r; }));
+  answers.hello = { result: info({ generation: 4 }) };
+  answers.spools = spoolsAnswer({ bindings: { 0: 7 } });
+  await store.hello(); await flush();
+  let current!: (v: { ok: boolean; result?: unknown }) => void;
+  const b = store.relink(1, 9, () => new Promise(r => { current = r; }));
+  previous({ ok, result: { bindings: { 0: 5, 1: 13 } } });
+  await a;
+  assert.deepEqual(s.bindings, { 0: 7, 1: 9 });
+  assert.equal(s.binding, 1);
+  assert.equal(sent('spools').length, 2, 'no refresh from a stale refusal');
+  assert.equal(sent('preset_matches').length, 0, 'no lookup from a stale success');
+  current({ ok: true, result: { bindings: { 1: 9 } } });
+  await b;
+  assert.equal(s.binding, 0);
+  await store.loadSpools(true);
+  assert.deepEqual(s.bindings, { 0: 7 }, 'subsequent reads continue updating links');
+});
+
 test('relink: the new link shows at once; the plugin\'s answer wins and the presets are read again', async () => {
   await store.hello(); await flush();
   posted.length = 0;
@@ -438,6 +477,33 @@ test('presets: matches are kept by head; a failed read leaves them alone', async
   assert.deepEqual(s.matches, {});
 });
 
+test('presets: a manual choice takes precedence over an earlier lookup', async () => {
+  answers.preset_matches = 'hang';
+  const stale = store.loadMatches();
+  answers.preset_pick = { result: { matches: [{ head: 0, name: 'PLA Silk' }] } };
+  await store.pickPreset(0, 'PLA Silk');
+  deliver({ type: 'reply', id: sent('preset_matches')[0].id, result: { matches: [{ head: 0, name: 'PLA' }] } });
+  await stale;
+  assert.equal(s.matches['0'].name, 'PLA Silk');
+});
+
+test('presets: changing printers discards an old manual answer without releasing the next pick', async () => {
+  answers.preset_pick = 'hang';
+  const old = store.pickPreset(0, 'PLA');
+  await store.hello(); await flush();
+  assert.equal(s.matchBusy, false);
+  assert.deepEqual(s.matches, {});
+  const fresh = store.pickPreset(0, 'ABS');
+  deliver({ type: 'reply', id: sent('preset_pick')[0].id, result: { matches: [{ head: 0, name: 'PLA' }] } });
+  await old;
+  assert.equal(s.matchBusy, true);
+  assert.deepEqual(s.matches, {});
+  deliver({ type: 'reply', id: sent('preset_pick')[1].id, result: { matches: [{ head: 0, name: 'ABS' }] } });
+  await fresh;
+  assert.equal(s.matchBusy, false);
+  assert.equal(s.matches['0'].name, 'ABS');
+});
+
 test('pickPreset: one at a time; a refusal is an error toast', async () => {
   let m: Fake | null = null;
   answers.preset_pick = (x: Fake) => { m = x; return 'hang'; };
@@ -559,6 +625,14 @@ test('start: plugin messages update the page; stop removes every listener and ti
   assert.equal(s.camError, 'no camera');
   deliver({ type: 'frame', image: 'data:2' });
   assert.deepEqual([s.frame, s.camError], ['data:2', '']);
+  s.video = true;   // the page's own player shows the video
+  deliver({ type: 'video', data: 'AA==', key: true });
+  assert.equal(s.video, true, 'the card handles the video itself');
+  deliver({ type: 'frame', image: 'data:3' });
+  assert.deepEqual([s.video, s.frame], [false, 'data:3'], 'single pictures take over');
+  s.video = true;
+  deliver({ type: 'camera_error', error: 'gone' });
+  assert.deepEqual([s.video, s.camError], [false, 'gone']);
 
   s.scrOn = false;
   deliver({ type: 'screen', image: 'scr' });
@@ -695,16 +769,16 @@ test('start: the lease asks for the camera and screen only on the Dashboard, in 
   Object.assign(s, { tab: 'dash', hidden: false, camOn: true, scrOn: true, camSeen: true, scrSeen: false, widgets: ['camera', 'screen'], stock: stockView() });
   posted.length = 0;
   mock.timers.tick(2000);
-  assert.deepEqual(sent('lease').at(-1), { type: 'lease', camera: true, screen: false, stock: true });
+  assert.deepEqual(sent('lease').at(-1), { type: 'lease', camera: true, mse: false, screen: false, stock: true });
   doc.hidden = true;
   docListeners.get('visibilitychange')!.forEach(f => f());
   assert.equal(s.hidden, true);
-  assert.deepEqual(sent('lease').at(-1), { type: 'lease', camera: false, screen: false, stock: false });
+  assert.deepEqual(sent('lease').at(-1), { type: 'lease', camera: false, mse: false, screen: false, stock: false });
   doc.hidden = false;
   docListeners.get('visibilitychange')!.forEach(f => f());
   s.tab = 'stock';
   store.lease();
-  assert.deepEqual(sent('lease').at(-1), { type: 'lease', camera: false, screen: false, stock: true });
+  assert.deepEqual(sent('lease').at(-1), { type: 'lease', camera: false, mse: false, screen: false, stock: true });
   posted.length = 0;
   mock.timers.tick(5000);
   assert.ok(sent('stock').length >= 1, 'stock read every 5 s while shown');
@@ -848,6 +922,31 @@ test('settings: save twice at once sends once; discard while saving does nothing
   await a;
 });
 
+test('settings: a full save keeps only later edits and masks the submitted key', async () => {
+  settings.discard();
+  deliver(config());
+  Object.assign(settings.form, { host: 'first', name: ' First ', apiKey: 'first key', draft: { flow: 90, speed: 80 } });
+  answers.hello = answers.save_settings = 'hang';
+  const a = settings.save();
+  Object.assign(settings.form, { host: 'second', mode: 'expert', spoolman: 'http://second', draft: { flow: 90, speed: 75, extra: true } });
+  deliver(config({}, { host: 'first', printer_name: 'First', flow: 90, speed: 80 }));
+  deliver({ type: 'reply', id: sent('save_settings')[0].id, result: { saved: true } });
+  await a;
+  assert.deepEqual({ ...settings.form }, { host: 'second', mode: 'expert', name: 'First', apiKey: '••••',
+    spoolman: 'http://second', draft: { speed: 75, extra: true } });
+  assert.equal(settings.dirty.value, true);
+  const b = settings.save();
+  const next = sent('save_settings')[1];
+  assert.deepEqual(next.settings, { host: 'second', mode: 'expert', printer_name: 'First', spoolman_url: 'http://second', speed: 75, extra: true });
+  settings.form.apiKey = 'next key';
+  deliver({ type: 'reply', id: next.id, error: 'could not save' });
+  await b;
+  assert.equal(settings.form.apiKey, 'next key');
+  assert.deepEqual(settings.form.draft, { speed: 75, extra: true });
+  assert.equal(settings.dirty.value, true);
+  settings.discard();
+});
+
 test('settings: a switch saved while another save runs waits for it, never dropped', async () => {
   deliver(config());
   const replies: Fake[] = [];
@@ -864,6 +963,23 @@ test('settings: a switch saved while another save runs waits for it, never dropp
   assert.deepEqual(sent('save_settings')[1].settings, { snapmaker_cloud: true });
   deliver({ type: 'reply', id: replies[1].id, result: {} });
   assert.equal(await b, true);
+});
+
+test('settings: a switch saved alone keeps the drafts typed elsewhere when the config arrives first (U1-013)', async () => {
+  deliver(config());
+  settings.form.host = 'typed';
+  let m: Fake | null = null;
+  answers.save_settings = (x: Fake) => { m = x; return 'hang'; };
+  answers.hello = 'hang';
+  const b = settings.saveOnly({ snapmaker_cloud: true });
+  await flush();
+  deliver(config());   // the plugin posts its config before the reply
+  assert.equal(settings.form.host, 'typed');
+  assert.equal(settings.dirty.value, true);
+  deliver({ type: 'reply', id: m!.id, result: {} });
+  assert.equal(await b, true);
+  assert.equal(settings.form.host, 'typed');
+  settings.discard();
 });
 
 test('settings: language, theme and clock choices are saved through the plugin', () => {

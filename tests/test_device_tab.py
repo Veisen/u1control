@@ -75,14 +75,15 @@ class DeviceTab(unittest.TestCase):
     def reply(self, msg_id, timeout=15):
         """The page's reply with this id, from its polls (other messages are kept in self.got)."""
         end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            status, data, _ = self.request("POST", "/orca/poll", {})
-            self.assertEqual(status, 200)
-            self.got.extend(json.loads(data)["messages"])
+        while True:   # an earlier poll may have brought it: a poll with nothing to take waits POLL_WAIT (25 s)
             found = [m for m in self.got if m.get("type") == "reply" and m.get("id") == msg_id]
             if found:
                 return found[0]
-        self.fail("no reply %r" % msg_id)
+            if time.monotonic() >= end:
+                self.fail("no reply %r" % msg_id)
+            status, data, _ = self.request("POST", "/orca/poll", {})
+            self.assertEqual(status, 200)
+            self.got.extend(json.loads(data)["messages"])
 
     def posted(self):
         return list(getattr(self.page, "posted", []))
@@ -125,7 +126,8 @@ class DeviceTab(unittest.TestCase):
             return call
         host = self.orca.host
         kinds = [{"type": "hello"}, {"type": "requirements", "recheck": True}, {"type": "lease", "camera": False},
-                 {"type": "frame_ack"}, {"type": "cmd", "cmd": "status"}, {"type": "ui_language", "value": "de"},
+                 {"type": "frame_ack"}, {"type": "video_ack"}, {"type": "video_reset"}, {"type": "video_error"},
+                 {"type": "cmd", "cmd": "status"}, {"type": "ui_language", "value": "de"},
                  {"type": "ui_theme", "value": "dark"}, {"type": "ui_clock", "value": "24"}, {"type": "camera_fps", "value": 2},
                  {"type": "dashboard", "value": {}}, {"type": "spoolman_refresh", "value": 30}, {"type": "preset_matches"},
                  {"type": "preset_pick", "head": 0, "name": "x"}, {"type": "sync_project"}, {"type": "sync_project", "auto": True},
@@ -152,6 +154,7 @@ class DeviceTab(unittest.TestCase):
         for n, message in enumerate([{"type": "sync_project"}, {"type": "printers", "value": before[:1]},
                                      {"type": "printer_edit", "host": self.a.host, "name": "Renamed"},
                                      {"type": "save_settings", "settings": {"printers": before[:1]}},
+                                     {"type": "save_settings", "settings": {"external_print_setup": True}},
                                      {"type": "preset_matches"}, {"type": "preset_pick", "head": 0, "name": "x"}], start=10):
             self.send({**message, "id": n})
             self.assertEqual(self.reply(n).get("error"), TAB_ONLY, message)

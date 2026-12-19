@@ -19,8 +19,10 @@ PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]
 DIST_INFO = "u1control-%s.dist-info/" % PROJECT["version"]
 EXPECTED = {"u1control/%s.py" % n for n in ("__init__", "_assets") + build.MODULES} | {"u1control/app.html", "u1control/app.js", "u1control/app.css"} | {
     "u1control/" + n for n in build.ART} | {
-    DIST_INFO + n for n in ("METADATA", "WHEEL", "RECORD", "top_level.txt", "licenses/LICENSE", "licenses/NOTICE.md", "licenses/Lucide.txt",
-                            "licenses/Manrope.txt", "licenses/PrimeUIX.txt", "licenses/PrimeVue.txt", "licenses/Vue.txt")}
+    DIST_INFO + n for n in ("METADATA", "WHEEL", "RECORD", "top_level.txt", "licenses/LICENSE", "licenses/NOTICE.md",
+                            "licenses/AriaHidden.txt", "licenses/Clsx.txt", "licenses/FloatingUI.txt", "licenses/Lucide.txt", "licenses/Manrope.txt",
+                            "licenses/Ohash.txt", "licenses/RekaUI.txt", "licenses/TailwindCSS.txt", "licenses/TailwindMerge.txt",
+                            "licenses/TanStackVirtual.txt", "licenses/Vue.txt", "licenses/VueUse.txt")}
 # (?<![.\w]): a JS method call such as RegExp .exec( in the embedded page is not Python exec().
 FORBIDDEN = re.compile(r"(?<![.\w])exec\(|(?<![.\w])eval\(|__import__|importlib")
 DYNAMIC_BUILTINS = {"exec", "eval", "compile", "__import__"}
@@ -67,10 +69,12 @@ class WheelTests(unittest.TestCase):
         self.assertEqual(self.read(DIST_INFO + "top_level.txt").strip(), "u1control")
 
     def test_licenses_travel_with_the_wheel(self):
-        """Our LICENSE and the notices of the bundled Vue, PrimeVue, PrimeUIX, Lucide icons and Manrope font, byte for byte."""
+        """Our LICENSE and the notices of the bundled Vue, Reka UI, Floating UI, VueUse, TanStack Virtual, aria-hidden, ohash, Tailwind CSS,
+        clsx, tailwind-merge, Lucide icons and Manrope font, byte for byte."""
         self.assertEqual(self.zip.read(DIST_INFO + "licenses/LICENSE"), (ROOT / "LICENSE").read_bytes())
         shared = sorted((ROOT / "ui" / "node_modules" / "@orca-plugins" / "ui-foundation" / "licenses").glob("*.txt"))
-        self.assertEqual({f.name for f in shared}, {"Lucide.txt", "Manrope.txt", "PrimeUIX.txt", "PrimeVue.txt", "Vue.txt"})
+        self.assertEqual({f.name for f in shared}, {"AriaHidden.txt", "Clsx.txt", "FloatingUI.txt", "Lucide.txt", "Manrope.txt", "Ohash.txt",
+                                                   "RekaUI.txt", "TailwindCSS.txt", "TailwindMerge.txt", "TanStackVirtual.txt", "Vue.txt", "VueUse.txt"})
         for f in shared:
             self.assertEqual(self.zip.read(DIST_INFO + "licenses/" + f.name), f.read_bytes())
 
@@ -84,6 +88,22 @@ class WheelTests(unittest.TestCase):
             for node in ast.walk(ast.parse(text)):   # builtin compile()/exec()/eval() calls; re.compile is fine
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                     self.assertNotIn(node.func.id, DYNAMIC_BUILTINS, name)
+
+    def test_every_python_module_under_150_kb(self):
+        """Orca Cloud's review rejects files over 150 kB (U1-003): every .py in the wheel and in src stays under it."""
+        for name in self.zip.namelist():
+            if name.endswith(".py"):
+                self.assertLess(len(self.zip.read(name)), build.PY_LIMIT, name)
+        for path in build.SRC.glob("*.py"):
+            self.assertLess(path.stat().st_size, build.PY_LIMIT, path.name)
+
+    def test_module_list_matches_the_sources(self):
+        """A new source module left out of build.MODULES would ship without its relative imports (U1-097)."""
+        self.assertEqual(set(build.MODULES), {p.stem for p in build.SRC.glob("*.py")} - {"plugin"})
+
+    def test_build_refuses_a_module_over_150_kb(self):
+        with self.assertRaises(SystemExit):
+            build.check_py_size("u1control/big.py", b"x" * build.PY_LIMIT)
 
     def test_reproducible(self):
         again = build.build(out_dir=Path(tempfile.mkdtemp()))

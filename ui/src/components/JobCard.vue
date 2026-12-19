@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import Button from 'primevue/button';
+import Button from '@orca-plugins/ui-foundation/src/ui/Button.vue';
 import { OuiEmpty, OuiIcon, OuiJob, OuiPanel, OuiReadout, OuiStatus, type OuiState } from '@orca-plugins/ui-foundation/src/components';
 import { calendar, clock, files, hourglass, layers, pause as pauseIcon, play, x } from '@orca-plugins/ui-foundation/src/icons';
 import PrinterFigure from './PrinterFigure.vue';
-import { s, run, tracker, controlsOff, guidedWhy, printing, printerName, stale } from '../app/store';
-import { ask } from '../core/dialog';
+import { s, run, tracker, controlsOff, guidedWhy, printing, printerName, stale, printFile, confirmCancel } from '../app/store';
 import { t, tMaybe, fmt } from '../core/i18n';
 
 // The Dashboard's status block, in three shapes. A print that runs or is paused: the file, the percentage, the times,
@@ -21,7 +20,7 @@ const ended = computed(() => !!st.value?.filename && ['complete', 'cancelled', '
 const pct = computed(() => (typeof st.value?.progress === 'number' ? Math.max(0, Math.min(100, st.value.progress * 100)) : null));
 // Seconds left, worked out by the plugin (u1.time_left): the slicer's estimate when the file has one.
 const left = computed(() => st.value?.left ?? null);
-const finishes = computed(() => (state.value === 'printing' && left.value != null ? fmt.time(s.now / 1000 + left.value) : null));
+const finishes = computed(() => (state.value === 'printing' && left.value != null ? fmt.when(s.now / 1000 + left.value, s.now / 1000) : null));
 // What the machine is doing besides printing (bed leveling, loading), in words; a state the page has no words for is left out.
 const machine = computed(() => tMaybe(`status.machine.${st.value?.machine_state ?? ''}`, ''));
 const layer = computed(() => (st.value?.layer ? t('status.layer', { n: st.value.layer, total: st.value.total_layers || '?' }) : ''));
@@ -41,13 +40,16 @@ const againWhy = computed(() => guidedWhy.value || (tracker.isBusy('print') ? t(
 async function again() {
   const name = st.value?.filename;
   if (!name || againWhy.value) return;
-  if (!await ask({ title: t('act.printAgain'), text: t('confirm.print.text', { name: name.split('/').pop(), printer: printerName.value }), yes: t('confirm.print.yes'), no: t('common.goBack') })) return;
-  await run({ key: 'print', label: t('act.printAgain'), cmd: 'print_file', args: { path: `gcodes/${name}` }, okText: t('ok.print'), timeoutMs: 60000 });
+  const path = `gcodes/${name}`, epoch = s.epoch;
+  // Unlike Files, the last job card has no directory listing. Bind the question to the copy present now.
+  const row = await run({ key: 'print', label: t('act.printAgain'), cmd: 'file_revision', args: { path } });
+  if (!row.ok || typeof row.result !== 'string' || !row.result) return;
+  if (s.epoch !== epoch || st.value?.filename !== name || !ended.value || againWhy.value) return;
+  await printFile(t('act.printAgain'), name.split('/').pop() ?? name, path, row.result);
 }
 async function cancel() {
-  if (!await ask({ title: t('confirm.cancel.title'), text: t('confirm.cancel.text', { printer: printerName.value }),
-    yes: t('confirm.cancel.yes'), no: t('confirm.cancel.no'), danger: true })) return;
-  await run({ key: 'cancel', label: t('act.cancel'), cmd: 'cancel', okText: t('ok.cancel'), timeoutMs: 15000 });
+  const job = await confirmCancel(printerName.value, () => controlsOff.value ? null : st.value);
+  if (job) await run({ key: 'cancel', label: t('act.cancel'), cmd: 'cancel', args: { job }, okText: t('ok.cancel'), timeoutMs: 15000 });
 }
 </script>
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import Button from 'primevue/button';
+import Button from '@orca-plugins/ui-foundation/src/ui/Button.vue';
 import { OuiEmpty, OuiIcon, OuiPanel, OuiWidgetMaximize } from '@orca-plugins/ui-foundation/src/components';
 import { hand, x } from '@orca-plugins/ui-foundation/src/icons';
 import { s, lease, openSettings, run, tracker, remoteWhy } from '../app/store';
@@ -75,7 +75,7 @@ function up(e: PointerEvent) {
     </template>
     <!-- Off: the same centred state as the camera beside it, with the way on in it. On official firmware it says what
          it needs, with the way to the requirements. -->
-    <OuiEmpty v-if="!s.scrOn || off" class="u1-scr-off" :icon="hand" :title="t('scr.off')" :text="off || undefined" data-test="screen-card">
+    <OuiEmpty v-if="!s.scrOn || off" class="u1-scr-off" :icon="hand" :title="t('scr.off')" :text="off || t('scr.pointer')" data-test="screen-card">
       <template #actions>
         <Button v-if="needsExt && !remoteWhy" severity="secondary" :label="t('scr.requirements')" data-test="screen-req" @click="openSettings('requirements')" />
         <Button v-else severity="secondary" :label="t('scr.show')" :disabled="!!off" data-focus-key="screen" data-test="screen-show" @click="toggle">

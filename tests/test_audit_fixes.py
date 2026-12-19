@@ -337,7 +337,7 @@ class ExtendedSettingTests(unittest.TestCase):
                     self.assertEqual(posted, [])
 
     def test_settings_that_leave_klipper_alone_apply_while_printing(self):
-        for setting_id in ("remote-screen", "ssh", "camera-usb"):
+        for setting_id in ("remote-screen", "ssh", "camera-usb", "camera-internal-resolution"):
             with self.subTest(setting_id=setting_id):
                 reply, posted = self.run_set("printing", setting_id)
                 self.assertTrue(reply["result"]["ok"], reply)
@@ -395,11 +395,12 @@ class PrintSetupAnswerTests(unittest.TestCase):
         fake = fakes.FakePrinter()
         self.addCleanup(fake.close)
         fd, path = tempfile.mkstemp(suffix=".gcode")
-        os.close(fd)
-        with open(path, "w") as f:
+        self.addCleanup(os.remove, path)
+        with os.fdopen(fd, "w") as f:
             f.write(test_u1control.SAMPLE)
         fakes.install_orca(answer={"map": {"0": True}, "prefs": {}, "purifier": "auto"})
         ns = fakes.load_wheel(self.artifact)
+        self.addCleanup(fakes.unload_page, self, ns)
         ctx = type("Ctx", (), {"step": "post", "gcode_path": path, "host": "OctoPrint", "output_name": "part.gcode",
                                "config_value": staticmethod(lambda k: {"print_host": fake.host}.get(k, ""))})()
         result = ns["U1PrintSetup"]().execute(ctx)

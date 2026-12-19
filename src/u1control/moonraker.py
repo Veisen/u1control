@@ -33,6 +33,10 @@ MAX_DOWNLOAD = 4 * 1024 ** 3   # bytes: a saved printer file (time-lapses are te
 
 WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 FALLBACK_STATUSES = (404, 502, 503)   # "not Moonraker here": try the next candidate port
+# Served by the U1's web server on port 80, never by Moonraker on :7125 (Extended camera, remote screen, Firmware Config)
+WEB_PATHS = ("/webcam/", "/screen/", "/firmware-config/")
+ACTION_TIMEOUT = 60.0   # s: Moonraker answers pause/resume/cancel only once Klipper's macro (park, reheat) has run
+NO_ANSWER = "no answer from the printer in time; it may still be doing it. Check its state before trying again"
 
 
 # Why the printer couldn't be reached, in words the user can act on; the addresses and the system's own text go to the log.
@@ -61,14 +65,22 @@ def reach_kind(e):
     return "failed"
 
 
-_last_logged = [None]
+_recent_logged = {}   # message -> when it was last written
+LOG_AGAIN_AFTER = 600.0   # s: a message still repeating is written again this often
+LOG_RECENT_MAX = 32
 
 
 def log_once(msg):
-    """stderr (OrcaSlicer's python log), each failure once while it repeats: the status poll retries every few seconds."""
-    if msg == _last_logged[0]:
+    """stderr (OrcaSlicer's python log), each failure once while it repeats: the status poll retries every few seconds.
+    Recent messages are kept per message, so two printers (or a printer and Spoolman) failing in turn don't alternate."""
+    now = time.monotonic()
+    last = _recent_logged.get(msg)
+    if last is not None and now - last < LOG_AGAIN_AFTER:
         return
-    _last_logged[0] = msg
+    _recent_logged.pop(msg, None)
+    _recent_logged[msg] = now
+    while len(_recent_logged) > LOG_RECENT_MAX:
+        del _recent_logged[next(iter(_recent_logged))]
     try:
         print("[u1control] " + str(msg), file=sys.stderr, flush=True)
     except Exception:   # logging never raises (a cp1252 console, a closed stream)
@@ -87,6 +99,7 @@ def _local(fn, *args):
 class PrinterError(RuntimeError):
     """A printer request failed; the message is safe to show the user."""
     status = None   # HTTP status when the printer answered with one
+    reach = None    # REACH_REASONS key when the printer wasn't reached at all
 
 
 class DownloadTooLarge(PrinterError):
@@ -95,6 +108,64 @@ class DownloadTooLarge(PrinterError):
 
 class UploadCancelled(Exception):
     """The caller's cancelled() said stop while an upload was running."""
+
+
+def unconfirmed_upload_advice():
+    return tr("The file may have arrived. No print start was requested. "
+              "Check Files on this U1. If in doubt, do not resend the file.")
+
+
+class UploadUnconfirmed(PrinterError):
+    """The U1 may have stored the file. Do not replay the upload or start the requested name."""
+
+    def __init__(self, message=None):
+        detail = message or tr("printer didn't answer %s") % "/server/files/upload"
+        super().__init__(unconfirmed_upload_advice() + "\n" + detail)
+
+
+def upload_matches(answer, filename, size=None):
+    """Check the direct and wrapped forms of the upload-only receipt."""
+    if not isinstance(answer, dict) or ("result" in answer and "item" in answer):
+        return False
+    result = answer.get("result", answer)
+    item = result.get("item") if isinstance(result, dict) else None
+    if not isinstance(item, dict) or item.get("root") != "gcodes" or not filename:
+        return False
+    if item.get("path") not in (filename, "/" + filename):
+        return False
+    if "size" in item and (type(item["size"]) is not int or item["size"] < 0
+                           or (size is not None and item["size"] != size)):
+        return False
+    # A plain upload never starts or queues the file. Never issue Start on a contradictory reply.
+    return all("error" not in part and part.get("print_started", False) is False
+               and part.get("print_queued", False) is False
+               and part.get("action", "create_file") in ("create_file", "modify_file")
+               for part in (answer, result, item))
+
+
+def _upload_receipt(data, headers, filename, size):
+    """Keep the original response for callers after verifying the file."""
+    def unique_object(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):   # a second item.path must not silently replace the first
+            raise ValueError
+        return obj
+
+    def invalid_number(token):
+        raise ValueError   # json.loads would accept NaN and Infinity
+
+    if not data:
+        raise UploadUnconfirmed()
+    try:
+        length = (headers or {}).get("Content-Length")
+        if length is not None and int(length) != len(data):   # read(limit + 1) can return short at EOF
+            raise ValueError
+        answer = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=invalid_number)
+        if not upload_matches(answer, filename, size):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise UploadUnconfirmed(tr("the printer sent a broken answer (%s)") % "/server/files/upload") from None
+    return answer
 
 
 def normalize_host(host):
@@ -191,6 +262,9 @@ class Moonraker:
         # Moonraker's own port answers plain http at the root: no fallback for https (a proxy) or a path prefix.
         direct = parts.scheme == "http" and not parts.port and not parts.path
         self.candidates = [base, "http://%s:%d" % (name, MOONRAKER_PORT)] if direct else [base]
+        # The web server's own pages (WEB_PATHS) live on port 80 even when Moonraker was given or found on :7125.
+        plain = parts.scheme == "http" and not parts.path and parts.port in (None, MOONRAKER_PORT)
+        self.web = "http://%s" % name if plain else base
         self.hostname = parts.hostname
         # A key is one token: whitespace or control characters (a pasted line break) would end the header early and
         # write the rest as headers of its own into the hand-made websocket handshake (ws_call).
@@ -210,7 +284,11 @@ class Moonraker:
 
     def raw(self, method, path, body=None, headers=None, timeout=None, base=None, limit=MAX_BODY, key=True):
         """One HTTP request against one base URL. Returns (bytes, response headers); an answer of more than
-        `limit` bytes is refused. key=False leaves the API key out (a page that is not Moonraker's)."""
+        `limit` bytes is refused. key=False leaves the API key out (a page that is not Moonraker's).
+        A printer not reached raises PrinterError with .reach set (the translated reason); PermissionError (OrcaSlicer's
+        network permission) passes as it is."""
+        if base is None and path.startswith(WEB_PATHS):
+            base = self.web
         req = urllib.request.Request((base or self.base or self.candidates[0]) + path, data=body,
                                      method=method, headers=self._headers(headers, key))
         try:
@@ -223,6 +301,20 @@ class Moonraker:
             raise _http_error(e)
         except http.client.HTTPException as e:   # not an OSError: a broken answer must not escape as one
             raise PrinterError(tr("the printer sent a broken answer (%s)") % (type(e).__name__,)) from e
+        except PermissionError:
+            raise
+        except (OSError, ValueError) as e:   # URLError, a timeout, a reset, an address urllib can't use
+            raise _unreached(e) from e
+
+    def stream_request(self, path, timeout):
+        """(connection not opened yet, request target, headers) for a page of the U1's web server whose body does not
+        end (the camera's streams, WEB_PATHS): the caller reads it. Raises PermissionError as raw() does."""
+        ask_host_wide(self.web)
+        parts = urllib.parse.urlsplit(self.web)
+        secure = parts.scheme == "https"   # TLS to the proxy, verified as any https request is
+        connection = http.client.HTTPSConnection if secure else http.client.HTTPConnection
+        conn = connection(parts.hostname, parts.port or (443 if secure else 80), timeout=timeout)
+        return conn, parts.path + path, self._headers({"Accept": "*/*", "Cache-Control": "no-cache"})
 
     def download_to(self, path, open_out, timeout=30, limit=MAX_DOWNLOAD):
         """Stream /server/files/<path> into the binary file returned by open_out(), which is only
@@ -265,22 +357,27 @@ class Moonraker:
         if json_body is not None:
             body = json.dumps(json_body).encode("utf-8")
             headers = {"Content-Type": "application/json"}
-        bases = [self.base] if self.base else self.candidates
+        pinned = self.base
+        bases = [pinned] if pinned else self.candidates
         errors, kinds = [], []
         for base in bases:
             try:
                 data, _ = self.raw(method, path, body, headers, timeout, base)
                 payload = json.loads(data.decode("utf-8") or "{}")
-            except PrinterError as e:
-                if self.base or e.status not in FALLBACK_STATUSES or base == bases[-1]:
-                    raise
-                errors.append("%s (HTTP %d)" % (base, e.status))
-                kinds.append("wrong")
-                continue
-            except (OSError, ValueError) as e:  # unreachable, or not Moonraker on this port
-                errors.append("%s (%s)" % (base, getattr(e, "reason", e)))
-                kinds.append(reach_kind(e))
-                if isinstance(getattr(e, "reason", e), (TimeoutError, socket.timeout)):
+            except (PrinterError, OSError, ValueError) as e:   # OSError: OrcaSlicer's permission said no
+                answered = isinstance(e, PrinterError) and e.reach is None
+                if pinned and pinned != self.candidates[0] and (not answered or e.status in FALLBACK_STATUSES):
+                    self.base = None   # the fallback port it settled on failed: every port is tried again next time
+                if answered:
+                    if pinned or e.status not in FALLBACK_STATUSES or base == bases[-1]:
+                        raise
+                    errors.append("%s (HTTP %d)" % (base, e.status))
+                    kinds.append("wrong")
+                    continue
+                cause = e.__cause__ if isinstance(e, PrinterError) else e   # unreachable, or not Moonraker here
+                errors.append("%s (%s)" % (base, getattr(cause, "reason", cause)))
+                kinds.append(reach_kind(cause))
+                if kinds[-1] == "timeout":
                     break  # host is down: the other port won't answer either
                 continue
             self.base = base
@@ -288,7 +385,9 @@ class Moonraker:
         log_once("can't reach the U1 at %s" % "; ".join(errors))
         # The most telling one: a port that refused says the host is up, more than another port that timed out.
         kind = next((k for k in ("refused", "unknown", "timeout", "wrong") if k in kinds), "failed")
-        raise PrinterError(tr(REACH_REASONS[kind]))
+        err = PrinterError(tr(REACH_REASONS[kind]))
+        err.reach = kind
+        raise err
 
     def _resolved(self):
         """The base URL that answers (Moonraker on :80 or :7125), probed with /printer/info when not known yet. A probe
@@ -314,7 +413,9 @@ class Moonraker:
         params = {name: ",".join(fields) if fields else "" for name, fields in objects.items()}
         query = "&".join(urllib.parse.quote(k, safe="") + ("=" + urllib.parse.quote(v, safe=",") if v else "")
                          for k, v in params.items())
-        return (self.request("GET", "/printer/objects/query?" + query) or {}).get("status", {})
+        result = self.request("GET", "/printer/objects/query?" + query)
+        status = result.get("status") if isinstance(result, dict) else None
+        return status if isinstance(status, dict) else {}
 
     def gcode_commands(self):
         """The G-code commands this printer's Klipper registers (read-only GET /printer/gcode/help), upper case."""
@@ -329,7 +430,7 @@ class Moonraker:
 
     def upload(self, local_path, name, progress=None, cancelled=None, timeout=300):
         """POST /server/files/upload (root gcodes) as multipart, streamed from disk. progress(sent, total) after
-        each chunk; cancelled() -> True stops the upload (raises UploadCancelled)."""
+        each chunk; cancelled() -> True stops the upload (raises UploadCancelled). Returns the confirmed receipt."""
         boundary = "u1control" + os.urandom(12).hex()
         quoted = re.sub(r"[\r\n]+", " ", name).replace("\\", "_").replace('"', "_")   # nothing breaks the header
         head = ('--%s\r\nContent-Disposition: form-data; name="root"\r\n\r\ngcodes\r\n'
@@ -337,8 +438,10 @@ class Moonraker:
                 'Content-Type: application/octet-stream\r\n\r\n' % (boundary, boundary, quoted)).encode("utf-8")
         tail = ("\r\n--%s--\r\n" % boundary).encode("ascii")
         size = os.path.getsize(local_path)
+        tail_offered = False
 
         def body():
+            nonlocal tail_offered
             yield head
             sent = 0
             with open(local_path, "rb") as f:
@@ -352,6 +455,7 @@ class Moonraker:
                     yield chunk
                     if progress:
                         progress(sent, size)
+            tail_offered = True   # the last bytes may reach the printer even if the reply never reaches us
             yield tail
 
         if cancelled and cancelled():
@@ -361,23 +465,34 @@ class Moonraker:
         headers = {"Content-Type": "multipart/form-data; boundary=" + boundary,
                    "Content-Length": str(len(head) + size + len(tail))}
         try:
-            data, _ = self.raw("POST", "/server/files/upload", body(), headers, timeout)
-        except OSError as e:
-            log_once("upload of %s failed: %s" % (name, getattr(e, "reason", e)))
-            raise PrinterError(tr("upload failed: %s") % tr(REACH_REASONS[reach_kind(e)]))
+            data, reply_headers = self.raw("POST", "/server/files/upload", body(), headers, timeout)
+        except (PrinterError, OSError) as e:
+            cause = e.__cause__ if isinstance(e, PrinterError) else e
+            if tail_offered and getattr(e, "status", None) is None:
+                raise UploadUnconfirmed(None if isinstance(cause, OSError) else str(e)) from e
+            if isinstance(e, PrinterError) and e.reach is None:
+                raise
+            log_once("upload of %s failed: %s" % (name, getattr(cause, "reason", cause)))
+            raise PrinterError(tr("upload failed: %s") % tr(REACH_REASONS[reach_kind(cause)]))
+        return _upload_receipt(data, reply_headers, quoted, size)
+
+    def _print_action(self, path):
+        """pause/resume/cancel: Moonraker answers once Klipper's macro has run, which takes longer than a status read."""
         try:
-            return json.loads(data.decode("utf-8") or "{}")
-        except ValueError:
-            return {}
+            return self.request("POST", path, timeout=max(ACTION_TIMEOUT, self.timeout))
+        except PrinterError as e:
+            if e.reach != "timeout":
+                raise
+            raise PrinterError(tr(NO_ANSWER)) from e
 
     def pause(self):
-        return self.request("POST", "/printer/print/pause")
+        return self._print_action("/printer/print/pause")
 
     def resume(self):
-        return self.request("POST", "/printer/print/resume")
+        return self._print_action("/printer/print/resume")
 
     def cancel(self):
-        return self.request("POST", "/printer/print/cancel")
+        return self._print_action("/printer/print/cancel")
 
     def emergency_stop(self):
         # U1 Moonraker registers printer.emergency_stop for websocket/MQTT only. It bypasses the gcode
@@ -480,6 +595,14 @@ def _size_text(size):
         if size >= scale and size % scale == 0:
             return "%d %s" % (size // scale, unit)
     return "%d B" % size
+
+
+def _unreached(e):
+    """PrinterError for a printer not reached (an OSError or ValueError from urllib), in the user's words."""
+    log_once("can't reach the U1: %s" % (getattr(e, "reason", e),))
+    err = PrinterError(tr(REACH_REASONS[reach_kind(e)]))
+    err.reach = reach_kind(e)
+    return err
 
 
 def _http_error(e):

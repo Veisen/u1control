@@ -8,6 +8,7 @@ time-lapse). German is formal ("Sie"), Spanish neutral, Chinese uses its own pun
 from i18n_text_cs import CS
 from i18n_text_pl import PL
 from i18n_text_ru import RU
+from i18n_text_multiace import MULTIACE
 
 
 def _m(pt, es, de, zh):
@@ -15,6 +16,26 @@ def _m(pt, es, de, zh):
 
 
 MESSAGES = {
+    "The active print changed or could not be verified. Nothing was cancelled.": _m(
+        "A impressão em andamento mudou ou não pôde ser verificada. Nada foi cancelado.",
+        "La impresión en curso cambió o no se pudo verificar. No se canceló nada.",
+        "Der laufende Druck hat sich geändert oder konnte nicht überprüft werden. Es wurde nichts abgebrochen.",
+        "当前打印任务已更改或无法确认。未取消任何打印任务。"),
+    "T%d changed. Check the spool, nozzle and pressure advance before saving again.": _m(
+        "T%d mudou. Confira a bobina, o bico e o avanço de pressão antes de salvar novamente.",
+        "T%d ha cambiado. Comprueba la bobina, la boquilla y el avance de presión antes de volver a guardar.",
+        "T%d hat sich geändert. Prüfen Sie vor dem erneuten Speichern Spule, Düse und Druckvorschub.",
+        "T%d 已更改。请先核对料盘、喷嘴和压力提前量，再重新保存。"),
+    "The file changed or is unavailable. Refresh Files and select it again.": _m(
+        "O arquivo mudou ou não está disponível. Atualize a lista de arquivos e selecione-o novamente.",
+        "El archivo ha cambiado o no está disponible. Actualiza la lista de archivos y vuelve a seleccionarlo.",
+        "Die Datei wurde geändert oder ist nicht verfügbar. Aktualisieren Sie die Dateiliste und wählen Sie die Datei erneut aus.",
+        "文件已更改或不可用。请刷新文件列表并重新选择。"),
+    "U1 Control uploads are off for external print setup. Use a direct LAN preset with printer agents off.": _m(
+        "O envio pelo U1 Control está desativado para usar uma configuração de impressão externa. Use um perfil de rede local direta com os agentes de impressora desativados.",
+        "Se desactivaron los envíos de U1 Control para usar una configuración de impresión externa. Usa un perfil de red local directa con los agentes de impresora desactivados.",
+        "Für die externe Druckeinrichtung sind Uploads über U1 Control deaktiviert. Verwenden Sie ein direktes LAN-Profil ohne Druckeragenten.",
+        "使用外部打印设置时，U1 Control 会停用上传。请关闭打印机代理，使用直连局域网的打印机预设。"),
     "U1 print setup already done for this G-code; nothing sent again": _m(
         "o preparo da impressão na U1 já foi feito para este G-code; nada foi enviado de novo",
         "la preparación de impresión de la U1 ya se hizo para este G-Code; no se envió nada de nuevo",
@@ -59,6 +80,11 @@ MESSAGES = {
     "this G-code was not sliced for a Snapmaker U1": _m(
         "este G-code não foi fatiado para uma Snapmaker U1", "este G-Code no se laminó para una Snapmaker U1",
         "dieser G-Code wurde nicht für einen Snapmaker U1 gesliced", "此 G-code 不是为 Snapmaker U1 切片的"),
+    "the G-code selects the mixed (virtual) filament %s, which no U1 toolhead holds; slice it again so OrcaSlicer resolves it to its physical filaments": _m(
+        "o G-code seleciona o filamento misto (virtual) %s, que nenhum cabeçote da U1 contém; fatie de novo para o OrcaSlicer resolvê-lo nos filamentos físicos",
+        "el G-code selecciona el filamento mixto (virtual) %s, que ningún cabezal de la U1 contiene; lamine de nuevo para que OrcaSlicer lo resuelva en sus filamentos físicos",
+        "der G-Code wählt das gemischte (virtuelle) Filament %s, das in keinem Werkzeugkopf des U1 steckt; slicen Sie erneut, damit OrcaSlicer es in seine physischen Filamente auflöst",
+        "G-code 选择了混合（虚拟）耗材 %s，U1 的任何打印头都没有它；请重新切片，让 OrcaSlicer 将其解析为实际耗材"),
     "%s. Pick other slots in the print dialog, or load the filament.": _m(
         "%s. Escolha outros slots na janela de impressão ou carregue o filamento.",
         "%s. Elija otras ranuras en el diálogo de impresión o cargue el filamento.",
@@ -192,21 +218,6 @@ MESSAGES = {
         "Snapmaker Cloud (experimental)",
         "Snapmaker Cloud (experimentell)",
         "Snapmaker Cloud（实验性）"),
-    "See the U1 selected in Snapmaker Orca through Snapmaker Cloud, also away from your network. Read-only: status, temperatures, progress, time left and toolheads.": _m(
-        "Veja a U1 selecionada no Snapmaker Orca pelo Snapmaker Cloud, também fora da sua rede. Somente leitura: estado, temperaturas, progresso, tempo restante e cabeçotes.",
-        "Ve la U1 seleccionada en Snapmaker Orca a través de Snapmaker Cloud, también fuera de tu red. Solo lectura: estado, temperaturas, progreso, tiempo restante y cabezales.",
-        "Zeigt den in Snapmaker Orca ausgewählten U1 über Snapmaker Cloud, auch außerhalb deines Netzwerks. Nur lesen: Status, Temperaturen, Fortschritt, Restzeit und Werkzeugköpfe.",
-        "通过 Snapmaker Cloud 查看在 Snapmaker Orca 中选择的 U1，不在同一网络时也可以。只读：状态、温度、进度、剩余时间和工具头。"),
-    "Use Snapmaker Orca's connection": _m(
-        "Usar a conexão do Snapmaker Orca",
-        "Usar la conexión de Snapmaker Orca",
-        "Verbindung von Snapmaker Orca verwenden",
-        "使用 Snapmaker Orca 的连接"),
-    "Snapmaker Orca must be open on this computer and signed in. Printer controls stay off, and U1 Control never sees or keeps your Snapmaker sign-in.": _m(
-        "O Snapmaker Orca precisa estar aberto neste computador e com login feito. Os controles da impressora ficam desligados, e o U1 Control nunca vê nem guarda seu login da Snapmaker.",
-        "Snapmaker Orca debe estar abierto en este equipo y con la sesión iniciada. Los controles de la impresora quedan desactivados, y U1 Control nunca ve ni guarda tu sesión de Snapmaker.",
-        "Snapmaker Orca muss auf diesem Computer geöffnet und angemeldet sein. Die Druckersteuerung bleibt aus, und U1 Control sieht oder speichert deine Snapmaker-Anmeldung nie.",
-        "Snapmaker Orca 必须在这台电脑上打开并已登录。打印机控制保持关闭，U1 Control 从不查看或保存你的 Snapmaker 登录信息。"),
     "Settings not saved: %s can't be read. Check its permissions and try again.": _m(
         "Configurações não salvas: não foi possível ler %s. Verifique as permissões do arquivo e tente de novo.",
         "Ajustes no guardados: no se puede leer %s. Revisa sus permisos y vuelve a intentarlo.",
@@ -536,9 +547,6 @@ MESSAGES = {
              "esperando tu respuesta al permiso de red de OrcaSlicer para %s",
              "warte auf deine Antwort zur Netzwerkberechtigung von OrcaSlicer für %s",
              "正在等待你对 OrcaSlicer 网络权限（%s）的答复"),
-    "websocket calls need plain http": _m(
-        "chamadas por websocket precisam de http simples", "las llamadas por websocket necesitan http sin cifrar",
-        "WebSocket-Aufrufe benötigen unverschlüsseltes http", "WebSocket 调用需要使用普通 http"),
     "printer refused the websocket": _m("a impressora recusou o websocket", "la impresora rechazó el websocket",
                                         "der Drucker hat den WebSocket abgelehnt", "打印机拒绝了 WebSocket 连接"),
     "bad websocket handshake": _m("handshake de websocket inválido", "negociación de websocket no válida",
@@ -920,16 +928,56 @@ MESSAGES = {
         'la U1 elegida en la preparación de la impresión ya no está en Ajustes > Impresoras; envíe de nuevo',
         'der in der Druckvorbereitung gewählte U1 ist nicht mehr unter Einstellungen > Drucker; senden Sie erneut',
         '打印准备中选择的 U1 已不在 设置 > 打印机 中；请重新发送'),
+    "The U1 print bridge needs plain G-code. Turn off “Use 3MF instead of G-code” in the printer preset and send again.": _m(
+        "A ponte de impressão da U1 precisa de G-code simples. Desative “Usar 3MF em vez de G-code” no perfil da impressora e envie de novo.",
+        "El puente de impresión de la U1 necesita G-code simple. Desactive «Utiliza 3MF en lugar de G-code» en el perfil de la impresora y envíe de nuevo.",
+        "Die Druckbrücke der U1 braucht reinen G-Code. Schalten Sie „Benutze 3MF statt G-Code“ im Druckerprofil aus und senden Sie erneut.",
+        "U1 打印桥需要纯 G-code。请在打印机预设中关闭“使用 3MF 代替 G-code”，然后重新发送。"),
     "%s is busy (%s): the file is sent and nothing is started; print it from Files when it is free": _m(
         "%s está ocupada (%s): o arquivo foi enviado e nada foi iniciado; imprima-o em Arquivos quando ela estiver livre",
         "%s está ocupada (%s): el archivo se envió y no se inició nada; imprímalo desde Archivos cuando esté libre",
         "%s ist beschäftigt (%s): Die Datei wurde gesendet, nichts wurde gestartet; drucken Sie sie unter Dateien, sobald er frei ist",
         "%s 正忙（%s）：文件已发送，未开始任何打印；空闲后可在“文件”中打印"),
-    '%s did not answer; check that it is on, then send again': _m(
-        '%s não respondeu; confira se está ligada e envie de novo',
-        '%s no respondió; compruebe que esté encendida y envíe de nuevo',
-        '%s hat nicht geantwortet; prüfen Sie, ob er eingeschaltet ist, und senden Sie erneut',
-        '%s 没有响应；请确认它已开机，然后再发送'),
+    "U1 chosen for this upload": _m(
+        "U1 escolhida para este envio",
+        "U1 elegida para este envío",
+        "Für diesen Upload ausgewählter U1",
+        "此次上传所选的 U1"),
+    "The file was not sent.": _m(
+        "O arquivo não foi enviado.",
+        "El archivo no se envió.",
+        "Die Datei wurde nicht gesendet.",
+        "未发送文件。"),
+    "The upload was refused. No print start was requested.": _m(
+        "O envio foi recusado. O início da impressão não foi solicitado.",
+        "Se rechazó la carga del archivo. No se solicitó el inicio de la impresión.",
+        "Der Upload wurde abgelehnt. Der Druckstart wurde nicht angefordert.",
+        "上传被拒绝。未请求开始打印。"),
+    "The file may have arrived. No print start was requested. Check Files on this U1. If in doubt, do not resend the file.": _m(
+        "O arquivo pode ter chegado. O início da impressão não foi solicitado. Confira Arquivos nesta U1. Na dúvida, não reenvie o arquivo.",
+        "Es posible que el archivo haya llegado. No se solicitó el inicio de la impresión. Consulte Archivos en esta U1. Si tiene dudas, no vuelva a enviar el archivo.",
+        "Die Datei ist möglicherweise angekommen. Der Druckstart wurde nicht angefordert. Prüfen Sie „Dateien“ auf diesem U1. Senden Sie die Datei im Zweifel nicht erneut.",
+        "文件可能已送达。未请求开始打印。请查看这台 U1 上的“文件”。如不确定，请勿重复发送文件。"),
+    "The U1 confirmed receipt of the file.": _m(
+        "A U1 confirmou o recebimento do arquivo.",
+        "La U1 confirmó la recepción del archivo.",
+        "Der U1 hat den Empfang der Datei bestätigt.",
+        "U1 已确认收到文件。"),
+    "File delivery was not confirmed.": _m(
+        "O recebimento do arquivo não foi confirmado.",
+        "No se confirmó la recepción del archivo.",
+        "Der Empfang der Datei wurde nicht bestätigt.",
+        "未确认文件是否送达。"),
+    "%s The start request was refused. Check this U1's status.": _m(
+        "%s O pedido de início foi recusado. Confira o estado desta U1.",
+        "%s Se rechazó la solicitud de inicio de impresión. Compruebe el estado de esta U1.",
+        "%s Der Druckstart wurde abgelehnt. Prüfen Sie den Status dieses U1.",
+        "%s开始打印的请求被拒绝。请检查这台 U1 的状态。"),
+    "%s The print start was not confirmed. Printing may already be in progress. Check this U1's status. If in doubt, do not repeat the request.": _m(
+        "%s O início da impressão não foi confirmado. A impressão pode estar em andamento. Confira o estado desta U1. Na dúvida, não repita o pedido.",
+        "%s No se confirmó el inicio de la impresión. Es posible que ya se esté imprimiendo. Compruebe el estado de esta U1. Si tiene dudas, no repita la solicitud.",
+        "%s Der Druckstart wurde nicht bestätigt. Der Druck läuft möglicherweise bereits. Prüfen Sie den Status dieses U1. Wiederholen Sie die Anfrage im Zweifel nicht.",
+        "%s未确认是否已开始打印。打印可能已在进行中。请检查这台 U1 的状态。如不确定，请勿重复发送请求。"),
     "Settings not saved: another OrcaSlicer window is saving them. Try again.": _m(
         "Configurações não salvas: outra janela do OrcaSlicer está salvando-as. Tente de novo.",
         "Ajustes no guardados: otra ventana de OrcaSlicer los está guardando. Inténtalo de nuevo.",
@@ -987,6 +1035,21 @@ MESSAGES = {
         '%s ahora envía a la nueva dirección de red de la U1; guarde el perfil para conservarlo',
         '%s sendet jetzt an die neue Netzwerkadresse des U1; speichern Sie das Profil, um das beizubehalten',
         '%s 现在发送到 U1 的新网络地址；保存预设以保留此更改'),
+    "The U1 of %s moved: click the Wi-Fi icon next to the printer and enter %s": _m(
+        'A U1 de %s mudou de endereço: clique no ícone de Wi-Fi ao lado da impressora e digite %s',
+        'La U1 de %s cambió de dirección: haga clic en el icono de Wi-Fi junto a la impresora e introduzca %s',
+        'Der U1 von %s hat eine neue Adresse: Klicken Sie auf das WLAN-Symbol neben dem Drucker und geben Sie %s ein',
+        '%s 的 U1 已更换地址：点击打印机旁的 Wi-Fi 图标并输入 %s'),
+    "Allow the request OrcaSlicer shows, then send again": _m(
+        'Permita a solicitação que o OrcaSlicer mostra e envie novamente',
+        'Permita la solicitud que muestra OrcaSlicer y vuelva a enviar',
+        'Erlauben Sie die Anfrage, die OrcaSlicer anzeigt, und senden Sie dann erneut',
+        '允许 OrcaSlicer 显示的请求，然后重新发送'),
+    "The spools linked to %s were not moved to %s (%s): link them again on the toolhead cards": _m(
+        'Os carretéis vinculados a %s não foram movidos para %s (%s): vincule-os de novo nos cartões dos cabeçotes',
+        'Las bobinas vinculadas a %s no se movieron a %s (%s): vuelva a vincularlas en las tarjetas de los cabezales',
+        'Die mit %s verknüpften Spulen wurden nicht nach %s verschoben (%s): Verknüpfen Sie sie erneut auf den Druckkopfkarten',
+        '链接到 %s 的料卷未移到 %s（%s）：请在打印头卡片上重新链接'),
     # ------------------------------------------------------------ the setup guide (guide.py, wizard window)
     "Set up U1 Control": _m(
         "Configurar o U1 Control",
@@ -1128,6 +1191,31 @@ MESSAGES = {
         'la U1 aún tiene un mapa de cabezales de una impresión que no empezó; reinicie la U1 (o inicie y cancele cualquier impresión en ella) y vuelva a imprimir',
         'die U1 hat noch eine Druckkopf-Zuordnung von einem Druck, der nicht gestartet wurde; starten Sie die U1 neu (oder starten Sie einen beliebigen Druck darauf und brechen Sie ihn ab) und drucken Sie dann erneut',
         'U1 仍保留着一个未开始的打印的打印头映射；请重启 U1（或在其上启动并取消任意一次打印），然后再次打印'),
+    "Could not check the active print. Try again when the U1 reports its status.": _m(
+        "Não foi possível verificar a impressão em andamento. Tente de novo quando a U1 informar o estado.",
+        "No se pudo comprobar la impresión en curso. Vuelva a intentarlo cuando la U1 indique su estado.",
+        "Der laufende Druck konnte nicht geprüft werden. Versuchen Sie es erneut, wenn der U1 seinen Status meldet.",
+        "无法检查当前打印任务。请在 U1 报告状态后重试。"),
+    "The file %s is in use. Wait for the print to finish before changing it or its folders.": _m(
+        "O arquivo %s está em uso. Espere a impressão terminar antes de alterar o arquivo ou as pastas que o contêm.",
+        "El archivo %s está en uso. Espere a que termine la impresión antes de cambiar el archivo o las carpetas que lo contienen.",
+        "Die Datei %s wird verwendet. Warten Sie bis zum Druckende, bevor Sie die Datei oder ihre Ordner ändern.",
+        "文件 %s 正在使用中。请等到打印结束后再修改此文件或其所在的文件夹。"),
+    "The toolhead map changed or is unavailable. Check it before printing again.": _m(
+        "O mapa de cabeças mudou ou está indisponível. Confira o mapa antes de imprimir de novo.",
+        "La asignación de cabezales cambió o no está disponible. Compruébela antes de volver a imprimir.",
+        "Die Druckkopf-Zuordnung hat sich geändert oder ist nicht verfügbar. Prüfen Sie sie, bevor Sie erneut drucken.",
+        "打印头映射已更改或不可用。请在重新打印前检查映射。"),
+    "the U1 holds the toolhead map %s from an earlier print setup; print again and confirm it, or restart the U1 to clear it": _m(
+        'a U1 tem o mapa de cabeças %s de uma configuração de impressão anterior; imprima de novo e confirme-o, ou reinicie a U1 para limpá-lo',
+        'la U1 tiene el mapa de cabezales %s de una configuración de impresión anterior; vuelva a imprimir y confírmelo, o reinicie la U1 para borrarlo',
+        'die U1 hat die Druckkopf-Zuordnung %s von einer früheren Druckeinrichtung; drucken Sie erneut und bestätigen Sie sie, oder starten Sie die U1 neu, um sie zu löschen',
+        'U1 仍保留着之前打印设置的打印头映射 %s；请再次打印并确认它，或重启 U1 以清除它'),
+    "%s is now at %s": _m(
+        '%s mudou para %s',
+        '%s cambió a %s',
+        '%s ist jetzt unter %s',
+        '%s 已移至 %s'),
     "The setup guide is already open.": _m(
         "O guia de configuração já está aberto.",
         "La guía de configuración ya está abierta.",
@@ -1294,673 +1382,33 @@ MESSAGES = {
         'Desactivado por defecto. Funciona en los modos head y multi. Requiere multiACE 1.94+ con la API de solo devolución.',
         'Standardmäßig aus. Unterstützt die Modi head und multi. Erfordert multiACE 1.94+ mit der Return-only-API.',
         '默认关闭。支持 head 和 multi 模式。需要带有仅返回 API 的 multiACE 1.94+。'),
-    "Print prepares then starts; Send uploads the file as sliced. multiACE prepares the file through its return-only API. No printer-provided code runs in U1 Control. No U1 Control G-code edits are applied. Spool selection and colour tolerance are in Expert mode.": _m(
-        'Imprimir prepara e depois inicia; Enviar envia o arquivo como foi fatiado. O multiACE prepara o arquivo pela API somente de retorno. Nenhum código fornecido pela impressora é executado no U1 Control. Nenhuma alteração de G-code do U1 Control é aplicada. A escolha dos carretéis e a tolerância de cor ficam no modo Especialista.',
-        'Imprimir prepara y luego inicia; Enviar sube el archivo tal como se laminó. multiACE prepara el archivo mediante su API de solo devolución. U1 Control no ejecuta código proporcionado por la impresora. No se aplica ningún cambio de G-Code de U1 Control. La elección de bobinas y la tolerancia de color están en el modo Experto.',
-        'Drucken bereitet vor und startet dann; Senden lädt die Datei unverändert aus dem Slicer hoch. multiACE bereitet die Datei über seine Return-only-API vor. In U1 Control wird kein vom Drucker gelieferter Code ausgeführt. Es werden keine G-Code-Änderungen von U1 Control angewendet. Spulenauswahl und Farbtoleranz finden Sie im Modus Experte.',
-        '打印会先准备再开始；发送会上传原始切片文件。multiACE 通过仅返回 API 准备文件。U1 Control 不运行打印机提供的代码。不会应用 U1 Control 的 G-code 修改。料卷选择和颜色容差在专家模式中设置。'),
+    "Print prepares then starts; Send uploads the file as sliced. multiACE prepares the file through its return-only API. No printer-provided code runs in U1 Control. No U1 Control G-code edits are applied.": _m(
+        'Imprimir prepara e depois inicia; Enviar envia o arquivo como foi fatiado. O multiACE prepara o arquivo pela API somente de retorno. Nenhum código fornecido pela impressora é executado no U1 Control. Nenhuma alteração de G-code do U1 Control é aplicada.',
+        'Imprimir prepara y luego inicia; Enviar sube el archivo tal como se laminó. multiACE prepara el archivo mediante su API de solo devolución. U1 Control no ejecuta código proporcionado por la impresora. No se aplica ningún cambio de G-Code de U1 Control.',
+        'Drucken bereitet vor und startet dann; Senden lädt die Datei unverändert aus dem Slicer hoch. multiACE bereitet die Datei über seine Return-only-API vor. In U1 Control wird kein vom Drucker gelieferter Code ausgeführt. Es werden keine G-Code-Änderungen von U1 Control angewendet.',
+        '打印会先准备再开始；发送会上传原始切片文件。multiACE 通过仅返回 API 准备文件。U1 Control 不运行打印机提供的代码。不会应用 U1 Control 的 G-code 修改。'),
+    "%s was busy during the print setup, so its toolhead map was not sent: the file is on the U1 and nothing was started; print it from Files": _m(
+        "%s estava ocupada durante a configuração de impressão, então o mapa de cabeçotes não foi enviado: o arquivo está na U1 e nada foi iniciado; imprima-o em Arquivos",
+        "%s estaba ocupada durante la configuración de impresión, así que no se envió su mapa de cabezales: el archivo está en la U1 y no se inició nada; imprímalo desde Archivos",
+        "%s war während der Druckeinrichtung beschäftigt, daher wurde die Werkzeugkopf-Zuordnung nicht gesendet: Die Datei ist auf dem U1 und nichts wurde gestartet; drucken Sie sie unter Dateien",
+        "%s 在打印设置期间正忙，因此未发送其打印头映射：文件已在 U1 上，未开始任何打印；请在“文件”中打印它"),
+    "another program uses port %d, so U1 Control's print bridge can't start and Print and Send can't reach the U1; close that program, then restart OrcaSlicer": _m(
+        "outro programa usa a porta %d, então a ponte de impressão do U1 Control não pode iniciar e Imprimir e Enviar não alcançam a U1; feche esse programa e reinicie o OrcaSlicer",
+        "otro programa usa el puerto %d, así que el puente de impresión de U1 Control no puede iniciarse e Imprimir y Enviar no llegan a la U1; cierre ese programa y reinicie OrcaSlicer",
+        "ein anderes Programm nutzt Port %d, daher kann die Druckbrücke von U1 Control nicht starten und Drucken und Senden erreichen den U1 nicht; schließen Sie dieses Programm und starten Sie OrcaSlicer neu",
+        "另一个程序正在使用端口 %d，因此 U1 Control 的打印桥无法启动，“打印”和“发送”无法到达 U1；请关闭该程序，然后重启 OrcaSlicer"),
+    'no answer from the printer in time; it may still be doing it. Check its state before trying again': _m('a impressora não respondeu a tempo; ela ainda pode estar fazendo isso. Verifique o estado dela antes de tentar de novo', 'la impresora no respondió a tiempo; puede que aún lo esté haciendo. Compruebe su estado antes de volver a intentarlo', 'der Drucker hat nicht rechtzeitig geantwortet; er führt es möglicherweise noch aus. Prüfen Sie seinen Zustand, bevor Sie es erneut versuchen', '打印机未及时响应；它可能仍在执行。请先检查其状态再重试'),
+    'U1 Control: %s was sent again while the earlier copy prints; the running print is booked with its own filament use, the new copy is not tracked.': _m('U1 Control: %s foi enviado de novo enquanto a cópia anterior imprime; a impressão em andamento é contabilizada com o próprio consumo de filamento, a nova cópia não é acompanhada.', 'U1 Control: %s se envió de nuevo mientras la copia anterior imprime; la impresión en curso se registra con su propio consumo de filamento, la nueva copia no se sigue.', 'U1 Control: %s wurde erneut gesendet, während die frühere Kopie druckt; der laufende Druck wird mit seinem eigenen Filamentverbrauch gebucht, die neue Kopie wird nicht verfolgt.', 'U1 Control：%s 在之前的副本打印期间被再次发送；正在进行的打印按其自身的耗材用量记账，新副本不会被跟踪。'),
+    'U1 Control: a Spoolman or print ledger step failed (%s); the printer status goes on.': _m('U1 Control: uma etapa do Spoolman ou do registro de impressões falhou (%s); o estado da impressora continua.', 'U1 Control: falló un paso de Spoolman o del registro de impresiones (%s); el estado de la impresora sigue.', 'U1 Control: ein Schritt von Spoolman oder dem Druckprotokoll ist fehlgeschlagen (%s); der Druckerstatus läuft weiter.', 'U1 Control：Spoolman 或打印记录的某个步骤失败（%s）；打印机状态继续更新。'),
+    'state %r': _m('estado %r', 'estado %r', 'Zustand %r', '状态 %r'),
+    'This is a copy prepared for one multiACE print; send the job again from OrcaSlicer': _m('Esta é uma cópia preparada para uma única impressão com multiACE; envie o trabalho de novo pelo OrcaSlicer', 'Esta es una copia preparada para una sola impresión con multiACE; envíe el trabajo de nuevo desde OrcaSlicer', 'Dies ist eine Kopie, die für einen einzigen multiACE-Druck vorbereitet wurde; senden Sie den Auftrag erneut aus OrcaSlicer', '这是为一次 multiACE 打印准备的副本；请从 OrcaSlicer 重新发送任务'),
 }
 
 MESSAGES = {key: {**langs, **({"pl": PL[key]} if key in PL else {}), **({"cs": CS[key]} if key in CS else {})}
             for key, langs in MESSAGES.items()}
 
-# Remote multiACE preflight texts.
-MESSAGES.update({'multiACE 1.94 or newer with the return-only preflight API is required; nothing was started': {'pt-BR': 'É '
-                                                                                                         'necessário '
-                                                                                                         'multiACE '
-                                                                                                         '1.94+ '
-                                                                                                         'com '
-                                                                                                         'API '
-                                                                                                         'de '
-                                                                                                         'preparo '
-                                                                                                         'sem '
-                                                                                                         'início; '
-                                                                                                         'nada '
-                                                                                                         'foi '
-                                                                                                         'iniciado',
-                                                                                                'es': 'Se '
-                                                                                                      'requiere '
-                                                                                                      'multiACE '
-                                                                                                      '1.94+ '
-                                                                                                      'con '
-                                                                                                      'API '
-                                                                                                      'sin '
-                                                                                                      'inicio; '
-                                                                                                      'no se '
-                                                                                                      'inició '
-                                                                                                      'nada',
-                                                                                                'de': 'multiACE '
-                                                                                                      '1.94+ '
-                                                                                                      'mit '
-                                                                                                      'Nur-Rückgabe-API '
-                                                                                                      'erforderlich; '
-                                                                                                      'nichts '
-                                                                                                      'gestartet',
-                                                                                                'zh-CN': '需要 '
-                                                                                                         'multiACE '
-                                                                                                         '1.94+ '
-                                                                                                         '和仅返回预检 '
-                                                                                                         'API；未启动任何操作',
-                                                                                                'pl': 'Wymagany '
-                                                                                                      'multiACE '
-                                                                                                      '1.94+ '
-                                                                                                      'z API '
-                                                                                                      'bez '
-                                                                                                      'startu; '
-                                                                                                      'nic '
-                                                                                                      'nie '
-                                                                                                      'uruchomiono',
-                                                                                                'cs': 'Je '
-                                                                                                      'nutný '
-                                                                                                      'multiACE '
-                                                                                                      '1.94+ '
-                                                                                                      's API '
-                                                                                                      'bez '
-                                                                                                      'spuštění; '
-                                                                                                      'nic '
-                                                                                                      'nebylo '
-                                                                                                      'spuštěno'},
- 'multiACE returned an incomplete or unsafe preflight answer; nothing was started': {'pt-BR': 'O multiACE '
-                                                                                              'retornou um '
-                                                                                              'preparo '
-                                                                                              'incompleto ou '
-                                                                                              'inseguro; '
-                                                                                              'nada foi '
-                                                                                              'iniciado',
-                                                                                     'es': 'multiACE '
-                                                                                           'devolvió una '
-                                                                                           'preparación '
-                                                                                           'incompleta o '
-                                                                                           'insegura; no se '
-                                                                                           'inició nada',
-                                                                                     'de': 'multiACE meldet '
-                                                                                           'unvollständige '
-                                                                                           'oder unsichere '
-                                                                                           'Vorbereitung; '
-                                                                                           'nichts gestartet',
-                                                                                     'zh-CN': 'multiACE '
-                                                                                              '预检不完整或不安全；未启动任何操作',
-                                                                                     'pl': 'multiACE zwrócił '
-                                                                                           'niepełny lub '
-                                                                                           'niebezpieczny '
-                                                                                           'wynik; nic nie '
-                                                                                           'uruchomiono',
-                                                                                     'cs': 'multiACE vrátil '
-                                                                                           'neúplný nebo '
-                                                                                           'nebezpečný '
-                                                                                           'výsledek; nic '
-                                                                                           'nebylo spuštěno'},
- "multiACE's slots, wiring or nozzles changed; run print setup again; nothing was started": {'pt-BR': 'Os '
-                                                                                                      'slots, '
-                                                                                                      'conexões '
-                                                                                                      'ou '
-                                                                                                      'bicos '
-                                                                                                      'mudaram; '
-                                                                                                      'refaça '
-                                                                                                      'o '
-                                                                                                      'preparo; '
-                                                                                                      'nada '
-                                                                                                      'foi '
-                                                                                                      'iniciado',
-                                                                                             'es': 'Cambiaron '
-                                                                                                   'las '
-                                                                                                   'ranuras, '
-                                                                                                   'conexiones '
-                                                                                                   'o '
-                                                                                                   'boquillas; '
-                                                                                                   'repita '
-                                                                                                   'la '
-                                                                                                   'preparación; '
-                                                                                                   'no se '
-                                                                                                   'inició '
-                                                                                                   'nada',
-                                                                                             'de': 'Slots, '
-                                                                                                   'Verkabelung '
-                                                                                                   'oder '
-                                                                                                   'Düsen '
-                                                                                                   'geändert; '
-                                                                                                   'Vorbereitung '
-                                                                                                   'wiederholen; '
-                                                                                                   'nichts '
-                                                                                                   'gestartet',
-                                                                                             'zh-CN': '槽位、接线或喷嘴已更改；请重新准备；未启动任何操作',
-                                                                                             'pl': 'Zmieniły '
-                                                                                                   'się '
-                                                                                                   'sloty, '
-                                                                                                   'przewody '
-                                                                                                   'lub '
-                                                                                                   'dysze; '
-                                                                                                   'powtórz '
-                                                                                                   'przygotowanie; '
-                                                                                                   'nic nie '
-                                                                                                   'uruchomiono',
-                                                                                             'cs': 'Změnily '
-                                                                                                   'se '
-                                                                                                   'sloty, '
-                                                                                                   'zapojení '
-                                                                                                   'nebo '
-                                                                                                   'trysky; '
-                                                                                                   'zopakuj '
-                                                                                                   'přípravu; '
-                                                                                                   'nic '
-                                                                                                   'nebylo '
-                                                                                                   'spuštěno'},
- 'multiACE has no exact material and colour match for every filament; use multiACE Preflight': {'pt-BR': 'Material '
-                                                                                                         'e '
-                                                                                                         'cor '
-                                                                                                         'não '
-                                                                                                         'correspondem '
-                                                                                                         'exatamente '
-                                                                                                         'a '
-                                                                                                         'cada '
-                                                                                                         'filamento; '
-                                                                                                         'use '
-                                                                                                         'o '
-                                                                                                         'Preflight '
-                                                                                                         'do '
-                                                                                                         'multiACE',
-                                                                                                'es': 'No '
-                                                                                                      'hay '
-                                                                                                      'material '
-                                                                                                      'y '
-                                                                                                      'color '
-                                                                                                      'exactos '
-                                                                                                      'para '
-                                                                                                      'cada '
-                                                                                                      'filamento; '
-                                                                                                      'use '
-                                                                                                      'multiACE '
-                                                                                                      'Preflight',
-                                                                                                'de': 'Nicht '
-                                                                                                      'jedes '
-                                                                                                      'Filament '
-                                                                                                      'hat '
-                                                                                                      'exaktes '
-                                                                                                      'Material '
-                                                                                                      'und '
-                                                                                                      'Farbe; '
-                                                                                                      'multiACE '
-                                                                                                      'Preflight '
-                                                                                                      'nutzen',
-                                                                                                'zh-CN': '无法精确匹配每种耗材的材料和颜色；请使用 '
-                                                                                                         'multiACE '
-                                                                                                         'Preflight',
-                                                                                                'pl': 'Brak '
-                                                                                                      'dokładnego '
-                                                                                                      'materiału '
-                                                                                                      'i '
-                                                                                                      'koloru '
-                                                                                                      'dla '
-                                                                                                      'każdego '
-                                                                                                      'filamentu; '
-                                                                                                      'użyj '
-                                                                                                      'multiACE '
-                                                                                                      'Preflight',
-                                                                                                'cs': 'Chybí '
-                                                                                                      'přesný '
-                                                                                                      'materiál '
-                                                                                                      'a '
-                                                                                                      'barva '
-                                                                                                      'pro '
-                                                                                                      'každý '
-                                                                                                      'filament; '
-                                                                                                      'použij '
-                                                                                                      'multiACE '
-                                                                                                      'Preflight'},
- 'multiACE preflight failed: %s; nothing was started': {'pt-BR': 'O preparo do multiACE falhou: %s; nada foi '
-                                                                 'iniciado',
-                                                        'es': 'Falló la preparación de multiACE: %s; no se '
-                                                              'inició nada',
-                                                        'de': 'multiACE-Vorbereitung fehlgeschlagen: %s; '
-                                                              'nichts gestartet',
-                                                        'zh-CN': 'multiACE 预检失败：%s；未启动任何操作',
-                                                        'pl': 'Przygotowanie multiACE nie powiodło się: %s; '
-                                                              'nic nie uruchomiono',
-                                                        'cs': 'Příprava multiACE selhala: %s; nic nebylo '
-                                                              'spuštěno'},
- "multiACE preflight cannot apply U1 Control's stored pressure advance or custom G-code changes": {'pt-BR': 'O '
-                                                                                                            'preparo '
-                                                                                                            'do '
-                                                                                                            'multiACE '
-                                                                                                            'não '
-                                                                                                            'aplica '
-                                                                                                            'pressure '
-                                                                                                            'advance '
-                                                                                                            'salvo '
-                                                                                                            'nem '
-                                                                                                            'G-code '
-                                                                                                            'personalizado '
-                                                                                                            'do '
-                                                                                                            'U1 '
-                                                                                                            'Control',
-                                                                                                   'es': 'La '
-                                                                                                         'preparación '
-                                                                                                         'de '
-                                                                                                         'multiACE '
-                                                                                                         'no '
-                                                                                                         'aplica '
-                                                                                                         'pressure '
-                                                                                                         'advance '
-                                                                                                         'guardado '
-                                                                                                         'ni '
-                                                                                                         'G-code '
-                                                                                                         'personalizado '
-                                                                                                         'de '
-                                                                                                         'U1 '
-                                                                                                         'Control',
-                                                                                                   'de': 'multiACE-Vorbereitung '
-                                                                                                         'kann '
-                                                                                                         'gespeichertes '
-                                                                                                         'Pressure '
-                                                                                                         'Advance '
-                                                                                                         'oder '
-                                                                                                         'eigenes '
-                                                                                                         'U1-Control-G-Code '
-                                                                                                         'nicht '
-                                                                                                         'anwenden',
-                                                                                                   'zh-CN': 'multiACE '
-                                                                                                            '预检无法应用 '
-                                                                                                            'U1 '
-                                                                                                            'Control '
-                                                                                                            '保存的压力提前或自定义 '
-                                                                                                            'G-code',
-                                                                                                   'pl': 'Przygotowanie '
-                                                                                                         'multiACE '
-                                                                                                         'nie '
-                                                                                                         'stosuje '
-                                                                                                         'zapisanego '
-                                                                                                         'pressure '
-                                                                                                         'advance '
-                                                                                                         'ani '
-                                                                                                         'własnego '
-                                                                                                         'G-code '
-                                                                                                         'U1 '
-                                                                                                         'Control',
-                                                                                                   'cs': 'Příprava '
-                                                                                                         'multiACE '
-                                                                                                         'nepoužije '
-                                                                                                         'uložený '
-                                                                                                         'pressure '
-                                                                                                         'advance '
-                                                                                                         'ani '
-                                                                                                         'vlastní '
-                                                                                                         'G-code '
-                                                                                                         'U1 '
-                                                                                                         'Control'},
- 'multiACE head-mode preflight': {'pt-BR': 'Preparo do multiACE no modo head',
-                                  'es': 'Preparación multiACE en modo head',
-                                  'de': 'multiACE-Vorbereitung im Head-Modus',
-                                  'zh-CN': 'multiACE head 模式预检',
-                                  'pl': 'Przygotowanie multiACE w trybie head',
-                                  'cs': 'Příprava multiACE v režimu head'},
- 'Prepare head-mode jobs with multiACE (experimental)': {'pt-BR': 'Preparar trabalhos head com multiACE '
-                                                                  '(experimental)',
-                                                         'es': 'Preparar trabajos head con multiACE '
-                                                               '(experimental)',
-                                                         'de': 'Head-Aufträge mit multiACE vorbereiten '
-                                                               '(experimentell)',
-                                                         'zh-CN': '使用 multiACE 准备 head 任务（实验性）',
-                                                         'pl': 'Przygotuj zadania head przez multiACE '
-                                                               '(eksperymentalnie)',
-                                                         'cs': 'Připrav úlohy head pomocí multiACE '
-                                                               '(experimentální)'},
- 'Off by default. Requires multiACE 1.94+ with the return-only API. Matching, initial loads and swaps stay with multiACE.': {'pt-BR': 'Desativado '
-                                                                                                                                      'por '
-                                                                                                                                      'padrão. '
-                                                                                                                                      'Exige '
-                                                                                                                                      'multiACE '
-                                                                                                                                      '1.94+ '
-                                                                                                                                      'com '
-                                                                                                                                      'API '
-                                                                                                                                      'sem '
-                                                                                                                                      'início. '
-                                                                                                                                      'O '
-                                                                                                                                      'multiACE '
-                                                                                                                                      'controla '
-                                                                                                                                      'escolha, '
-                                                                                                                                      'carga '
-                                                                                                                                      'inicial '
-                                                                                                                                      'e '
-                                                                                                                                      'trocas.',
-                                                                                                                             'es': 'Desactivado '
-                                                                                                                                   'por '
-                                                                                                                                   'defecto. '
-                                                                                                                                   'Requiere '
-                                                                                                                                   'multiACE '
-                                                                                                                                   '1.94+ '
-                                                                                                                                   'con '
-                                                                                                                                   'API '
-                                                                                                                                   'sin '
-                                                                                                                                   'inicio. '
-                                                                                                                                   'multiACE '
-                                                                                                                                   'controla '
-                                                                                                                                   'selección, '
-                                                                                                                                   'carga '
-                                                                                                                                   'y '
-                                                                                                                                   'cambios.',
-                                                                                                                             'de': 'Standardmäßig '
-                                                                                                                                   'aus. '
-                                                                                                                                   'Erfordert '
-                                                                                                                                   'multiACE '
-                                                                                                                                   '1.94+ '
-                                                                                                                                   'mit '
-                                                                                                                                   'Nur-Rückgabe-API. '
-                                                                                                                                   'Zuordnung, '
-                                                                                                                                   'Erstladung '
-                                                                                                                                   'und '
-                                                                                                                                   'Wechsel '
-                                                                                                                                   'steuert '
-                                                                                                                                   'multiACE.',
-                                                                                                                             'zh-CN': '默认关闭。需要 '
-                                                                                                                                      'multiACE '
-                                                                                                                                      '1.94+ '
-                                                                                                                                      '及仅返回 '
-                                                                                                                                      'API。匹配、首次加载和切换由 '
-                                                                                                                                      'multiACE '
-                                                                                                                                      '控制。',
-                                                                                                                             'pl': 'Domyślnie '
-                                                                                                                                   'wyłączone. '
-                                                                                                                                   'Wymaga '
-                                                                                                                                   'multiACE '
-                                                                                                                                   '1.94+ '
-                                                                                                                                   'z '
-                                                                                                                                   'API '
-                                                                                                                                   'bez '
-                                                                                                                                   'startu. '
-                                                                                                                                   'Dobór, '
-                                                                                                                                   'ładowanie '
-                                                                                                                                   'i '
-                                                                                                                                   'zmiany '
-                                                                                                                                   'kontroluje '
-                                                                                                                                   'multiACE.',
-                                                                                                                             'cs': 'Ve '
-                                                                                                                                   'výchozím '
-                                                                                                                                   'stavu '
-                                                                                                                                   'vypnuto. '
-                                                                                                                                   'Vyžaduje '
-                                                                                                                                   'multiACE '
-                                                                                                                                   '1.94+ '
-                                                                                                                                   's '
-                                                                                                                                   'API '
-                                                                                                                                   'bez '
-                                                                                                                                   'spuštění. '
-                                                                                                                                   'Přiřazení, '
-                                                                                                                                   'načtení '
-                                                                                                                                   'i '
-                                                                                                                                   'výměny '
-                                                                                                                                   'řídí '
-                                                                                                                                   'multiACE.'},
- 'Print prepares then starts; Send only stores the prepared file. If slots change later, run multiACE Preflight again. Exact material and colour matches only. No U1 Control G-code edits are applied.': {'pt-BR': 'Imprimir '
-                                                                                                                                                                                                                   'prepara '
-                                                                                                                                                                                                                   'e '
-                                                                                                                                                                                                                   'inicia; '
-                                                                                                                                                                                                                   'Enviar '
-                                                                                                                                                                                                                   'só '
-                                                                                                                                                                                                                   'salva '
-                                                                                                                                                                                                                   'o '
-                                                                                                                                                                                                                   'arquivo '
-                                                                                                                                                                                                                   'preparado. '
-                                                                                                                                                                                                                   'Se '
-                                                                                                                                                                                                                   'os '
-                                                                                                                                                                                                                   'slots '
-                                                                                                                                                                                                                   'mudarem, '
-                                                                                                                                                                                                                   'refaça '
-                                                                                                                                                                                                                   'o '
-                                                                                                                                                                                                                   'Preflight. '
-                                                                                                                                                                                                                   'Apenas '
-                                                                                                                                                                                                                   'material '
-                                                                                                                                                                                                                   'e '
-                                                                                                                                                                                                                   'cor '
-                                                                                                                                                                                                                   'exatos. '
-                                                                                                                                                                                                                   'Sem '
-                                                                                                                                                                                                                   'edições '
-                                                                                                                                                                                                                   'de '
-                                                                                                                                                                                                                   'G-code '
-                                                                                                                                                                                                                   'do '
-                                                                                                                                                                                                                   'U1 '
-                                                                                                                                                                                                                   'Control.',
-                                                                                                                                                                                                          'es': 'Imprimir '
-                                                                                                                                                                                                                'prepara '
-                                                                                                                                                                                                                'e '
-                                                                                                                                                                                                                'inicia; '
-                                                                                                                                                                                                                'Enviar '
-                                                                                                                                                                                                                'solo '
-                                                                                                                                                                                                                'guarda '
-                                                                                                                                                                                                                'el '
-                                                                                                                                                                                                                'archivo. '
-                                                                                                                                                                                                                'Si '
-                                                                                                                                                                                                                'cambian '
-                                                                                                                                                                                                                'las '
-                                                                                                                                                                                                                'ranuras, '
-                                                                                                                                                                                                                'repita '
-                                                                                                                                                                                                                'el '
-                                                                                                                                                                                                                'Preflight. '
-                                                                                                                                                                                                                'Solo '
-                                                                                                                                                                                                                'material '
-                                                                                                                                                                                                                'y '
-                                                                                                                                                                                                                'color '
-                                                                                                                                                                                                                'exactos. '
-                                                                                                                                                                                                                'Sin '
-                                                                                                                                                                                                                'ediciones '
-                                                                                                                                                                                                                'de '
-                                                                                                                                                                                                                'G-code '
-                                                                                                                                                                                                                'de '
-                                                                                                                                                                                                                'U1 '
-                                                                                                                                                                                                                'Control.',
-                                                                                                                                                                                                          'de': 'Drucken '
-                                                                                                                                                                                                                'bereitet '
-                                                                                                                                                                                                                'vor '
-                                                                                                                                                                                                                'und '
-                                                                                                                                                                                                                'startet; '
-                                                                                                                                                                                                                'Senden '
-                                                                                                                                                                                                                'speichert '
-                                                                                                                                                                                                                'nur. '
-                                                                                                                                                                                                                'Nach '
-                                                                                                                                                                                                                'Slotwechsel '
-                                                                                                                                                                                                                'Preflight '
-                                                                                                                                                                                                                'wiederholen. '
-                                                                                                                                                                                                                'Nur '
-                                                                                                                                                                                                                'exaktes '
-                                                                                                                                                                                                                'Material '
-                                                                                                                                                                                                                'und '
-                                                                                                                                                                                                                'Farbe. '
-                                                                                                                                                                                                                'Keine '
-                                                                                                                                                                                                                'G-Code-Änderungen '
-                                                                                                                                                                                                                'von '
-                                                                                                                                                                                                                'U1 '
-                                                                                                                                                                                                                'Control.',
-                                                                                                                                                                                                          'zh-CN': '打印将准备并启动；发送仅保存准备好的文件。槽位更改后请重新预检。仅精确匹配材料和颜色。不应用 '
-                                                                                                                                                                                                                   'U1 '
-                                                                                                                                                                                                                   'Control '
-                                                                                                                                                                                                                   '的 '
-                                                                                                                                                                                                                   'G-code '
-                                                                                                                                                                                                                   '修改。',
-                                                                                                                                                                                                          'pl': 'Drukuj '
-                                                                                                                                                                                                                'przygotowuje '
-                                                                                                                                                                                                                'i '
-                                                                                                                                                                                                                'uruchamia; '
-                                                                                                                                                                                                                'Wyślij '
-                                                                                                                                                                                                                'tylko '
-                                                                                                                                                                                                                'zapisuje '
-                                                                                                                                                                                                                'plik. '
-                                                                                                                                                                                                                'Po '
-                                                                                                                                                                                                                'zmianie '
-                                                                                                                                                                                                                'slotów '
-                                                                                                                                                                                                                'powtórz '
-                                                                                                                                                                                                                'Preflight. '
-                                                                                                                                                                                                                'Tylko '
-                                                                                                                                                                                                                'dokładny '
-                                                                                                                                                                                                                'materiał '
-                                                                                                                                                                                                                'i '
-                                                                                                                                                                                                                'kolor. '
-                                                                                                                                                                                                                'Bez '
-                                                                                                                                                                                                                'zmian '
-                                                                                                                                                                                                                'G-code '
-                                                                                                                                                                                                                'U1 '
-                                                                                                                                                                                                                'Control.',
-                                                                                                                                                                                                          'cs': 'Tisk '
-                                                                                                                                                                                                                'připraví '
-                                                                                                                                                                                                                'a '
-                                                                                                                                                                                                                'spustí; '
-                                                                                                                                                                                                                'Odeslat '
-                                                                                                                                                                                                                'jen '
-                                                                                                                                                                                                                'uloží '
-                                                                                                                                                                                                                'soubor. '
-                                                                                                                                                                                                                'Po '
-                                                                                                                                                                                                                'změně '
-                                                                                                                                                                                                                'slotů '
-                                                                                                                                                                                                                'zopakuj '
-                                                                                                                                                                                                                'Preflight. '
-                                                                                                                                                                                                                'Jen '
-                                                                                                                                                                                                                'přesný '
-                                                                                                                                                                                                                'materiál '
-                                                                                                                                                                                                                'a '
-                                                                                                                                                                                                                'barva. '
-                                                                                                                                                                                                                'Bez '
-                                                                                                                                                                                                                'úprav '
-                                                                                                                                                                                                                'G-code '
-                                                                                                                                                                                                                'U1 '
-                                                                                                                                                                                                                'Control.'},
- 'For multiACE head preflight use the U1 Control print bridge or printer agent, then send again': {'pt-BR': 'Para '
-                                                                                                            'preparar '
-                                                                                                            'o '
-                                                                                                            'modo '
-                                                                                                            'head, '
-                                                                                                            'use '
-                                                                                                            'a '
-                                                                                                            'ponte '
-                                                                                                            'de '
-                                                                                                            'impressão '
-                                                                                                            'ou '
-                                                                                                            'o '
-                                                                                                            'agente '
-                                                                                                            'do '
-                                                                                                            'U1 '
-                                                                                                            'Control '
-                                                                                                            'e '
-                                                                                                            'envie '
-                                                                                                            'novamente',
-                                                                                                   'es': 'Para '
-                                                                                                         'preparar '
-                                                                                                         'el '
-                                                                                                         'modo '
-                                                                                                         'head, '
-                                                                                                         'use '
-                                                                                                         'el '
-                                                                                                         'puente '
-                                                                                                         'o '
-                                                                                                         'agente '
-                                                                                                         'de '
-                                                                                                         'U1 '
-                                                                                                         'Control '
-                                                                                                         'y '
-                                                                                                         'reenvíe',
-                                                                                                   'de': 'Für '
-                                                                                                         'Head-Vorbereitung '
-                                                                                                         'Druckbrücke '
-                                                                                                         'oder '
-                                                                                                         'Druckeragent '
-                                                                                                         'von '
-                                                                                                         'U1 '
-                                                                                                         'Control '
-                                                                                                         'nutzen '
-                                                                                                         'und '
-                                                                                                         'erneut '
-                                                                                                         'senden',
-                                                                                                   'zh-CN': '请使用 '
-                                                                                                            'U1 '
-                                                                                                            'Control '
-                                                                                                            '打印桥接或打印机代理运行 '
-                                                                                                            'head '
-                                                                                                            '预检，然后重新发送',
-                                                                                                   'pl': 'Do '
-                                                                                                         'przygotowania '
-                                                                                                         'head '
-                                                                                                         'użyj '
-                                                                                                         'mostka '
-                                                                                                         'lub '
-                                                                                                         'agenta '
-                                                                                                         'U1 '
-                                                                                                         'Control '
-                                                                                                         'i '
-                                                                                                         'wyślij '
-                                                                                                         'ponownie',
-                                                                                                   'cs': 'Pro '
-                                                                                                         'přípravu '
-                                                                                                         'head '
-                                                                                                         'použij '
-                                                                                                         'tiskový '
-                                                                                                         'most '
-                                                                                                         'nebo '
-                                                                                                         'agenta '
-                                                                                                         'U1 '
-                                                                                                         'Control '
-                                                                                                         'a '
-                                                                                                         'odešli '
-                                                                                                         'znovu'},
- 'multiACE preflight is deferred to the upload; no filament was loaded and nothing started': {'pt-BR': 'O '
-                                                                                                       'preparo '
-                                                                                                       'do '
-                                                                                                       'multiACE '
-                                                                                                       'será '
-                                                                                                       'feito '
-                                                                                                       'no '
-                                                                                                       'upload; '
-                                                                                                       'nenhum '
-                                                                                                       'filamento '
-                                                                                                       'foi '
-                                                                                                       'carregado '
-                                                                                                       'e '
-                                                                                                       'nada '
-                                                                                                       'iniciou',
-                                                                                              'es': 'La '
-                                                                                                    'preparación '
-                                                                                                    'de '
-                                                                                                    'multiACE '
-                                                                                                    'se hará '
-                                                                                                    'al '
-                                                                                                    'subir; '
-                                                                                                    'no se '
-                                                                                                    'cargó '
-                                                                                                    'filamento '
-                                                                                                    'ni se '
-                                                                                                    'inició '
-                                                                                                    'nada',
-                                                                                              'de': 'multiACE-Vorbereitung '
-                                                                                                    'erfolgt '
-                                                                                                    'beim '
-                                                                                                    'Hochladen; '
-                                                                                                    'kein '
-                                                                                                    'Filament '
-                                                                                                    'geladen, '
-                                                                                                    'nichts '
-                                                                                                    'gestartet',
-                                                                                              'zh-CN': 'multiACE '
-                                                                                                       '预检将在上传时执行；未加载耗材或启动任何操作',
-                                                                                              'pl': 'Przygotowanie '
-                                                                                                    'multiACE '
-                                                                                                    'nastąpi '
-                                                                                                    'przy '
-                                                                                                    'wysyłaniu; '
-                                                                                                    'nie '
-                                                                                                    'załadowano '
-                                                                                                    'filamentu '
-                                                                                                    'ani nic '
-                                                                                                    'nie '
-                                                                                                    'uruchomiono',
-                                                                                              'cs': 'Příprava '
-                                                                                                    'multiACE '
-                                                                                                    'proběhne '
-                                                                                                    'při '
-                                                                                                    'nahrání; '
-                                                                                                    'filament '
-                                                                                                    'nebyl '
-                                                                                                    'načten '
-                                                                                                    'a nic '
-                                                                                                    'nebylo '
-                                                                                                    'spuštěno'}})
-
-MESSAGES["invalid multiACE preparation metadata"] = {'pt-BR': 'metadados de preparo multiACE inválidos', 'es': 'metadatos de preparación multiACE no válidos', 'de': 'ungültige multiACE-Vorbereitungsmetadaten', 'zh-CN': 'multiACE preflight 元数据无效', 'pl': 'nieprawidłowe metadane przygotowania multiACE', 'cs': 'neplatná metadata přípravy multiACE'}
+# Remote multiACE preflight texts (kept apart, in i18n_text_multiace.py).
+MESSAGES.update(MULTIACE)
 
 from i18n_text_cloud import CLOUD  # noqa: E402  (Snapmaker Cloud's own texts, kept apart)
 
@@ -1968,3 +1416,10 @@ MESSAGES.update({k: v for k, v in CLOUD.items() if k not in MESSAGES})
 
 # Russian joins last, over every text above.
 MESSAGES = {key: {**langs, **({"ru": RU[key]} if key in RU else {})} for key, langs in MESSAGES.items()}
+
+# Scheduled start (print setup); Polish, Czech and Russian are in their own files.
+MESSAGES.update({
+    "the scheduled start isn't valid; nothing was sent": {**_m("o início agendado não é válido; nada foi enviado", "el inicio programado no es válido; no se ha enviado nada", "der geplante Start ist ungültig; es wurde nichts gesendet", "定时开始设置无效；未发送任何内容"), "pl": PL["the scheduled start isn't valid; nothing was sent"], "cs": CS["the scheduled start isn't valid; nothing was sent"], "ru": RU["the scheduled start isn't valid; nothing was sent"]},
+    "a scheduled start doesn't work with multiACE; choose Print now. Nothing was sent": {**_m("o início agendado não funciona com multiACE; escolha Imprimir agora. Nada foi enviado", "el inicio programado no funciona con multiACE; elija Imprimir ahora. No se ha enviado nada", "ein geplanter Start funktioniert nicht mit multiACE; wählen Sie Jetzt drucken. Es wurde nichts gesendet", "multiACE 不支持定时开始；请选择“立即打印”。未发送任何内容"), "pl": PL["a scheduled start doesn't work with multiACE; choose Print now. Nothing was sent"], "cs": CS["a scheduled start doesn't work with multiACE; choose Print now. Nothing was sent"], "ru": RU["a scheduled start doesn't work with multiACE; choose Print now. Nothing was sent"]},
+    "this G-code already holds a scheduled start; slice it again to choose when it starts. Nothing was sent": {**_m("este G-code já tem um início agendado; fatie novamente para escolher quando começar. Nada foi enviado", "este G-code ya tiene un inicio programado; lamínelo de nuevo para elegir cuándo empieza. No se ha enviado nada", "dieser G-Code enthält bereits einen geplanten Start; slicen Sie erneut, um den Zeitpunkt zu wählen. Es wurde nichts gesendet", "此 G-code 已包含定时开始；请重新切片以选择开始时间。未发送任何内容"), "pl": PL["this G-code already holds a scheduled start; slice it again to choose when it starts. Nothing was sent"], "cs": CS["this G-code already holds a scheduled start; slice it again to choose when it starts. Nothing was sent"], "ru": RU["this G-code already holds a scheduled start; slice it again to choose when it starts. Nothing was sent"]},
+})
